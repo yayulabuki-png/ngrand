@@ -80,7 +80,7 @@ static std::vector<std::string> listFiles(const std::string& dir, const std::str
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((dir + "\\*" + ext).c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
-        do { out.push_back(dir + "\" + fd.cFileName); } while (FindNextFileA(h, &fd));
+        do { out.push_back(dir + "\\" + fd.cFileName); } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
 #else
@@ -143,7 +143,7 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
     return "";
 }
 
-static void testIdleOutput(const Model& model, Kernel kind);
+static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
 static void testReleaseTail(const Model& model, Kernel kind);
 
 // ---- tests ---------------------------------------------------------------------------------------
@@ -155,7 +155,7 @@ static void testCpu() {
         f.vendor.c_str(), f.brand.c_str(), f.avx, f.avx2, f.fma3, f.osxsave, f.osAvxState);
 }
 
-static void testModels(const std::vector<std::string>& files) {
+static void testModels(const std::vector<std::string>& files, const std::string& goldenDir) {
     record("models.inventory", files.size() == 9, fmt("%zu .ssmw files found (expected 9)", files.size()));
     const bool simd = cpuFeatures().usable();
     for (auto& path : files) {
@@ -164,7 +164,7 @@ static void testModels(const std::vector<std::string>& files) {
         const bool loaded = Model::load(path, m, err);
         if (!loaded) { record("model.load " + path, false, err); continue; }
         const Kernel modelKernel = simd ? Kernel::AVX2FMA3 : Kernel::Scalar;
-        testIdleOutput(m, modelKernel);
+        testIdleOutput(m, modelKernel, goldenDir);
         Synth s;
         if (!s.prepare(&m, modelKernel)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
         std::vector<MidiEvent> ev = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {0, 0x90, 67, 80}};
@@ -528,7 +528,7 @@ struct AudioWindowStats {
     double diffRms() const { return samples > 1 ? std::sqrt(diffSq / static_cast<double>(samples - 1)) : 0.0; }
 };
 
-static void testIdleOutput(const Model& model, Kernel kind) {
+static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir) {
     Synth synth;
     if (!synth.prepare(&model, kind)) {
         record("audio.idle_output " + model.name, false, "synth prepare failed");
@@ -550,19 +550,59 @@ static void testIdleOutput(const Model& model, Kernel kind) {
 
     bool finite = true;
     for (float value : output) finite &= std::isfinite(value);
-    const bool ok = finite;
+
+    // Compare an all-zero MIDI render against the ORIGINAL PyTorch model. This separates
+    // an upstream model's learned idle output from an error in our C++ conversion/kernel.
+    bool referenceAvailable = false;
+    bool referenceMatches = false;
+    double referenceRms = 0.0, errorRms = 0.0, maxError = 0.0;
+    if (!goldenDir.empty()) {
+        const std::string referencePath = goldenDir + "/" + model.name + ".idle.golden.bin";
+        std::ifstream reference(referencePath, std::ios::binary);
+        uint32_t header[3] = {};
+        if (reference.read(reinterpret_cast<char*>(header), sizeof(header)) &&
+            header[2] == static_cast<uint32_t>(model.frameSamples)) {
+            const size_t referenceSamples = static_cast<size_t>(header[0]) * header[2];
+            if (referenceSamples == output.size()) {
+                std::vector<float> expected(referenceSamples);
+                reference.read(reinterpret_cast<char*>(expected.data()),
+                               static_cast<std::streamsize>(expected.size() * sizeof(float)));
+                if (reference) {
+                    referenceAvailable = true;
+                    double errorSq = 0.0, refSq = 0.0;
+                    for (size_t i = 0; i < output.size(); ++i) {
+                        const double e = static_cast<double>(output[i]) - expected[i];
+                        errorSq += e * e;
+                        refSq += static_cast<double>(expected[i]) * expected[i];
+                        maxError = std::max(maxError, std::fabs(e));
+                    }
+                    errorRms = std::sqrt(errorSq / output.size());
+                    referenceRms = std::sqrt(refSq / output.size());
+                    const double relativeError = referenceRms > 1e-12
+                        ? errorRms / referenceRms : errorRms;
+                    referenceMatches = finite && maxError < 5e-3 && relativeError < 1e-3;
+                }
+            }
+        }
+    }
+    const bool ok = finite && (goldenDir.empty() || (referenceAvailable && referenceMatches));
     const std::string detail = fmt(
         "zero-MIDI idle 0-1s rms=%.9g peak=%.9g mean=%.9g diffRms=%.9g; "
-        "1-2s rms=%.9g peak=%.9g; 2-3s rms=%.9g peak=%.9g finite=%d",
+        "1-2s rms=%.9g peak=%.9g; 2-3s rms=%.9g peak=%.9g finite=%d; "
+        "PyTorch reference=%s refRms=%.9g diffRms=%.9g maxDiff=%.9g",
         windows[0].rms(), windows[0].peak, windows[0].mean(), windows[0].diffRms(),
-        windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak, finite ? 1 : 0);
+        windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak, finite ? 1 : 0,
+        referenceAvailable ? (referenceMatches ? "MATCH" : "MISMATCH") : "MISSING",
+        referenceRms, errorRms, maxError);
     record("audio.idle_output " + model.name, ok, detail);
     g_json += fmt(
         "\"idle_%s\":{\"rms_0_1s\":%.12g,\"peak_0_1s\":%.12g,\"mean_0_1s\":%.12g,"
         "\"diff_rms_0_1s\":%.12g,\"rms_1_2s\":%.12g,\"peak_1_2s\":%.12g,"
-        "\"rms_2_3s\":%.12g,\"peak_2_3s\":%.12g},",
+        "\"rms_2_3s\":%.12g,\"peak_2_3s\":%.12g,\"reference_rms\":%.12g,"
+        "\"error_rms\":%.12g,\"max_error\":%.12g,\"reference_matches\":%s},",
         model.name.c_str(), windows[0].rms(), windows[0].peak, windows[0].mean(),
-        windows[0].diffRms(), windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak);
+        windows[0].diffRms(), windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak,
+        referenceRms, errorRms, maxError, referenceMatches ? "true" : "false");
 }
 
 static void testReleaseTail(const Model& model, Kernel kind) {
@@ -684,7 +724,7 @@ int main(int argc, char** argv) {
     if (files.empty()) {
         record("models.found", false, "no .ssmw files in " + modelsDir);
     } else {
-        testModels(files);
+        testModels(files, goldenDir);
         Model xl, smallModel;
         const std::string xlPath = findModel(files, "XL_MH_maestro_all_44100");
         const std::string smPath = findModel(files, "S_MH_maestro_all_16000");
