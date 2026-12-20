@@ -123,7 +123,18 @@ def convert(pth, out_path):
         if has_skip:
             sk = np.zeros((op, ip)); sk[:d_out, :d_in] = sd[skey].astype(np.float64)
             w.arr(sk)
-        layer_info.append({"d_in": d_in, "d_out": d_out, "skip": has_skip})
+        # Slow recurrent poles can make the zero-MIDI startup transient persist for
+        # seconds and sound like hiss. Record their decay constants without changing weights.
+        radii = np.abs(lam)
+        max_radius = float(np.max(radii))
+        max_decay_samples = float(-1.0 / np.log(max_radius)) if 0.0 < max_radius < 1.0 else float("inf")
+        max_decay_seconds = max_decay_samples / float(sr)
+        layer_info.append({
+            "d_in": d_in, "d_out": d_out, "skip": has_skip,
+            "max_pole_radius": max_radius,
+            "max_decay_samples": max_decay_samples,
+            "max_decay_seconds": max_decay_seconds,
+        })
     hp = pad8(20)
     HW = np.zeros((n_heads, hp)); HB = np.zeros(n_heads)
     for h in heads:
@@ -168,7 +179,10 @@ def main():
             sys.exit(f"{f} is a Git LFS pointer, not a real weight file")
         info = convert(p, os.path.join(a.out, f.replace("_model.pth", ".ssmw")))
         inv.append(info)
-        print(f"{info['name']:42s} P={info['state_size']:3d} sr={info['sample_rate']} -> {info['ssmw_bytes']} B")
+        slowest = max(info["layers"], key=lambda item: item["max_decay_seconds"])
+        print(f"{info['name']:42s} P={info['state_size']:3d} sr={info['sample_rate']} "
+              f"slowest_pole={slowest['max_pole_radius']:.9g} "
+              f"tau={slowest['max_decay_seconds']:.3f}s -> {info['ssmw_bytes']} B")
     if len(inv) != 9:
         sys.exit(f"expected 9 converted models, found {len(inv)}")
     with open(os.path.join(a.out, "model_inventory.json"), "w", encoding="utf-8") as fh:
