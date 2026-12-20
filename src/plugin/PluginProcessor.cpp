@@ -69,7 +69,7 @@ float calibrateOutputGain(pssm::Synth& synth, const pssm::Model& model) {
 
     const float rmsGain = targetRms / measuredRms;
     const float peakGain = measuredPeak > 1.0e-6f ? peakCeiling / measuredPeak : maximumGain;
-    const float safeMaximum = juce::jlimit(minimumGain, maximumGain, peakGain);
+    const float safeMaximum = juce::jmin(maximumGain, peakGain);
     const float safeMinimum = juce::jmin(minimumGain, safeMaximum);
     return juce::jlimit(safeMinimum, safeMaximum, rmsGain);
 }
