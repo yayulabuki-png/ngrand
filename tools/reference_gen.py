@@ -104,10 +104,8 @@ def render_steady_initial_note(model, midi_roll, head, torch):
     modules.extend((model.seq_midi[i].s5.seq, model.seq_midi[i]) for i in (2, 3, 4))
 
     with torch.no_grad():
-        active_input = torch.from_numpy(midi_roll).to(dtype=torch.float32)
-        active_input = active_input.repeat_interleave(
-            model.sample_rate // midi_roll.shape[1] if False else 1, dim=1
-        ).squeeze(0)
+        # midi_roll is already expanded to audio-rate samples by the caller.
+        active_input = torch.from_numpy(midi_roll).to(dtype=torch.float32).squeeze(0)
         idle_input = torch.zeros(88, dtype=torch.float32)
         scale = 1.0 / np.sqrt(2.0)
 
@@ -285,7 +283,7 @@ def main():
         idle_flatness = float(np.exp(np.mean(np.log(idle_power))) / np.mean(idle_power))
 
         held_metrics = generate_held_note_references(
-            model, name, head, sr, midi_rate[sr], copy, out_dir, torch
+            model, name, 9, sr, midi_rate[sr], copy, out_dir, torch
         )
         print(f"  held C4: raw_rms={held_metrics['raw_zero_state']['rms']:.7g} "
               f"steady_rms={held_metrics['steady_state']['rms']:.7g} "
