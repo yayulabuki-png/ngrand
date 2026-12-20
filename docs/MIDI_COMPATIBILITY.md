@@ -23,7 +23,7 @@ All 16 MIDI channels have independent key and pedal state. The plug-in supports 
 
 | Message | Behaviour in this instrument |
 |---|---|
-| Note On | Uses 7-bit velocity; velocities 1–127 activate a key. |
+| Note On | Uses 7-bit velocity; velocities 1–127 activate a key. Overlapping same-pitch Note Ons are reference-counted per channel (up to 255 outstanding instances per key). |
 | Note On velocity 0 | Treated as Note Off, as required by MIDI 1.0 practice. |
 | Note Off | Releases one matching active Note On instance; repeated same-pitch Note Ons are reference-counted per channel. Sustain and sostenuto can keep released instances active. |
 | Polyphonic Key Pressure (0xA0) | Parsed and retained per channel/key; the current trained model has no per-note pressure/timbre input. |
