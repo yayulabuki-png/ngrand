@@ -259,7 +259,7 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
 
     volumeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     volumeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    volumeSlider_.setRange(-60.0, 0.0, 0.1);
+    volumeSlider_.setRange(-60.0, 6.0, 0.1);
     volumeSlider_.setValue(juce::Decibels::gainToDecibels(processor_.getMasterGain(), -60.0f),
                            juce::dontSendNotification);
     volumeSlider_.setDoubleClickReturnValue(true, 0.0);
@@ -508,6 +508,8 @@ void PianoSSMEditor::refreshTelemetry() {
     const float peakDb = peak > 1.0e-6f ? 20.0f * std::log10(peak) : -90.0f;
     const auto loadText = juce::String(processor_.getRealtimeLoadPercent(), 1);
     const auto latency = processor_.getLatencySamples();
+    const float autoGainDb = juce::Decibels::gainToDecibels(
+        processor_.getAutoGainLinear(), -60.0f);
     const auto late = processor_.getRealtimeLateCount();
     const auto resamplerResets = processor_.getResamplerResetCount();
     const auto dropped = processor_.getDroppedMidiEventCount();
@@ -517,7 +519,8 @@ void PianoSSMEditor::refreshTelemetry() {
             "   HOST " + rateName(hostRate) + "   MODEL " + rateName(engineRate),
         midiLine + "   ACTIVE " + juce::String(processor_.getActiveNoteCount()),
         "OUT " + juce::String(peakDb, 1) + " dB   LOAD " + loadText +
-            "%   LAT " + juce::String(latency),
+            "%   LAT " + juce::String(latency) + "   AUTO " +
+            (autoGainDb >= 0.0f ? "+" : "") + juce::String(autoGainDb, 1) + " dB",
         "MIDI " + juce::String(filter == 0 ? "OMNI" : "CH " + juce::String(filter)) +
             "   EVENTS " + juce::String(static_cast<int64_t>(processor_.getMidiEventCount())) +
             "   LATE " + juce::String(static_cast<int64_t>(late)) +
