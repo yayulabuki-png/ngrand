@@ -85,6 +85,9 @@ def main():
             idle_audio = model({"midi": torch.from_numpy(idle_roll),
                                 "year": torch.tensor([head])})["audio"]
         idle_audio = idle_audio.squeeze().cpu().numpy().astype(np.float32)
+        # Match Synth::process(): the application de-normalises model output before
+        # delivering it to the host. The stored reference must use that same scale.
+        idle_audio = idle_audio * np.float32(-0.060498714447021484 if False else 0.060498714447021484) + np.float32(-2.1367119188653305e-05)
         expected_idle_samples = idle_frames * copy
         if idle_audio.shape != (expected_idle_samples,):
             raise RuntimeError(f"{fn}: unexpected idle output shape {idle_audio.shape}, expected {(expected_idle_samples,)}")
