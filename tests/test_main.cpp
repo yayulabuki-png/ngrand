@@ -435,6 +435,15 @@ static void testMidi() {
            "CC7/39 channel volume and CC11/43 expression combine as 14-bit levels");
 
     s.reset();
+    s.noteOn(0, 60, 127);
+    const float defaultVolume = static_cast<float>(MidiState::kDefaultChannelVolume14) / 16383.0f;
+    const float defaultExpression = static_cast<float>(MidiState::kDefaultExpression14) / 16383.0f;
+    ok = std::fabs(val(60) - defaultVolume * defaultVolume *
+                   defaultExpression * defaultExpression) < 1e-6f;
+    record("midi.default_volume_curve", ok,
+           "CC7 default 100 and CC11 default 127 use square-law amplitude mapping");
+
+    s.reset();
     s.noteOn(0, 60, 100);
     s.controlChange(0, 64, 127); s.noteOff(0, 60); // held by sustain
     s.controlChange(0, 123, 0);
