@@ -146,7 +146,7 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
 static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
 static void testReleaseTail(const Model& model, Kernel kind);
 
-static void testIdleConvergence(const Model& model, Kernel kind);
+static void testIdleConvergence(const Model& model, Kernel kind, int seconds);
 
 // ---- tests ---------------------------------------------------------------------------------------
 static void testCpu() {
@@ -167,6 +167,7 @@ static void testModels(const std::vector<std::string>& files, const std::string&
         if (!loaded) { record("model.load " + path, false, err); continue; }
         const Kernel modelKernel = simd ? Kernel::AVX2FMA3 : Kernel::Scalar;
         testIdleOutput(m, modelKernel, goldenDir);
+        testIdleConvergence(m, modelKernel, 3);
         Synth s;
         if (!s.prepare(&m, modelKernel)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
         std::vector<MidiEvent> ev = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {0, 0x90, 67, 80}};
@@ -582,7 +583,7 @@ static void testIdleOutput(const Model& model, Kernel kind, const std::string& g
                     referenceRms = std::sqrt(refSq / output.size());
                     const double relativeError = referenceRms > 1e-12
                         ? errorRms / referenceRms : errorRms;
-                    referenceMatches = finite && maxError < 5e-3 && relativeError < 1e-3;
+                    referenceMatches = finite && maxError < 1e-4 && relativeError < 5e-3;
                 }
             }
         }
@@ -608,13 +609,12 @@ static void testIdleOutput(const Model& model, Kernel kind, const std::string& g
 }
 
 
-static void testIdleConvergence(const Model& model, Kernel kind) {
+static void testIdleConvergence(const Model& model, Kernel kind, int seconds) {
     Synth synth;
     if (!synth.prepare(&model, kind)) {
         record("audio.idle_convergence " + model.name, false, "synth prepare failed");
         return;
     }
-    constexpr int seconds = 15;
     const int total = model.sampleRate * seconds;
     std::vector<float> output(static_cast<size_t>(total));
     synth.process(output.data(), total, nullptr, 0);
@@ -774,7 +774,7 @@ int main(int argc, char** argv) {
             testRealtimeSafety(xl, best);
             testNotSilent(xl, best);
             testReleaseTail(xl, best);
-            testIdleConvergence(xl, best);
+            testIdleConvergence(xl, best, 15);
             testSynthEventOffsets(xl, best);
             testDenormals(xl, best);
             testTiming(xl, best);
