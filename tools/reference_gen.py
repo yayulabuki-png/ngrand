@@ -3,6 +3,9 @@
 import argparse, json, os, re, struct, sys
 import numpy as np
 
+AUDIO_MEAN = -2.1367119188653305e-05
+AUDIO_STD = 0.060498714447021484
+
 
 def make_roll(frames, seed):
     rng = np.random.default_rng(seed)
@@ -87,7 +90,7 @@ def main():
         idle_audio = idle_audio.squeeze().cpu().numpy().astype(np.float32)
         # Match Synth::process(): the application de-normalises model output before
         # delivering it to the host. The stored reference must use that same scale.
-        idle_audio = idle_audio * np.float32(-0.060498714447021484 if False else 0.060498714447021484) + np.float32(-2.1367119188653305e-05)
+        idle_audio = idle_audio * np.float32(AUDIO_STD) + np.float32(AUDIO_MEAN)
         expected_idle_samples = idle_frames * copy
         if idle_audio.shape != (expected_idle_samples,):
             raise RuntimeError(f"{fn}: unexpected idle output shape {idle_audio.shape}, expected {(expected_idle_samples,)}")
