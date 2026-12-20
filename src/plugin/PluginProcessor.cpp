@@ -150,9 +150,11 @@ void PianoSSMProcessor::prepareToPlay(double sampleRate, int samplesPerBlockExpe
     maxBlockSize_ = juce::jlimit(64, kMaxHostBlock, juce::jmax(64, samplesPerBlockExpected));
     sourceScratch_.resize(static_cast<size_t>(maxBlockSize_) * kMaxSourceRatio + 64);
     gainSmoothingCoeff_ = 1.0f - std::exp(-1.0f / (0.010f * static_cast<float>(hostSampleRate_)));
-    currentGain_ = masterGain_.load(std::memory_order_relaxed);
-
     const int active = activeSlot_.load(std::memory_order_acquire);
+    const float calibration = active >= 0
+        ? slots_[static_cast<size_t>(active)].outputCalibrationGain : 1.0f;
+    currentGain_ = masterGain_.load(std::memory_order_relaxed) * calibration;
+
     if (active >= 0) {
         slots_[static_cast<size_t>(active)].resampler.reset();
         slots_[static_cast<size_t>(active)].resamplePosition = 1.0;
