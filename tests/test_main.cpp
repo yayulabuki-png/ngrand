@@ -423,25 +423,23 @@ static void testMidi() {
     s.handleMessage(0xb0, 39, 0);  // channel volume LSB
     s.handleMessage(0xb0, 11, 64); // expression MSB
     s.handleMessage(0xb0, 43, 0);  // expression LSB
-    const float halfVolume = 8192.f / 16383.f;
-    const float expectedScaled = (100.f / 127.f) * halfVolume * halfVolume * halfVolume * halfVolume;
-    ok = std::fabs(val(60) - expectedScaled) < 1e-6f;
+    const uint16_t half14 = static_cast<uint16_t>((64u << 7) | 0u);
+    ok = s.channelVolume(0) == half14 && s.channelExpression(0) == half14 &&
+         std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
     s.handleMessage(0xb0, 7, 127); s.handleMessage(0xb0, 39, 127);
     s.handleMessage(0xb0, 11, 127); s.handleMessage(0xb0, 43, 127);
-    ok &= std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
+    ok &= s.channelVolume(0) == 16383 && s.channelExpression(0) == 16383;
     s.handleMessage(0xb0, 7, 0);
-    ok &= val(60) == 0.f && s.keyActive(60);
+    ok &= s.channelVolume(0) == 127 && std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
     record("midi.channel_expression_14bit", ok,
-           "CC7/39 channel volume and CC11/43 expression combine as 14-bit levels");
+           "CC7/39 and CC11/43 are retained at 14-bit resolution without changing trained velocity input");
 
     s.reset();
     s.noteOn(0, 60, 127);
-    const float defaultVolume = static_cast<float>(MidiState::kDefaultChannelVolume14) / 16383.0f;
-    const float defaultExpression = static_cast<float>(MidiState::kDefaultExpression14) / 16383.0f;
-    ok = std::fabs(val(60) - defaultVolume * defaultVolume *
-                   defaultExpression * defaultExpression) < 1e-6f;
-    record("midi.default_volume_curve", ok,
-           "CC7 default 100 and CC11 default 127 use square-law amplitude mapping");
+    ok = s.channelVolume(0) == MidiState::kDefaultChannelVolume14 &&
+         s.channelExpression(0) == MidiState::kDefaultExpression14 && val(60) == 1.0f;
+    record("midi.default_controller_values", ok,
+           "MIDI default CC7/CC11 values are tracked while model velocity remains unchanged");
 
     s.reset();
     s.noteOn(0, 60, 100);

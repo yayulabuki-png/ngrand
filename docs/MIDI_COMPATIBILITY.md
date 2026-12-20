@@ -41,7 +41,7 @@ All 16 MIDI channels have independent key and pedal state. The plug-in supports 
 - **CC66 — Sostenuto:** Latches only keys that are physically down when the pedal transitions from off to on.
 - **CC67 — Soft pedal:** Applies the model's current soft-pedal velocity factor to notes struck while active.
 - **CC120 — All Sound Off:** Clears the channel's active key contribution. The model is recurrent and has a shared output tail, so this is not a guaranteed hard-zero of already-generated decay samples.
-- **CC121 — Reset All Controllers:** Clears pedal/held/latch state and restores neutral implemented controller levels while preserving physically held keys.
+- **CC121 — Reset All Controllers:** Clears pedal/held/latch state and restores MIDI default controller values while preserving physically held keys.
 - **CC123 — All Notes Off:** Releases currently down keys using normal note-off semantics; sustain and sostenuto can continue to hold the corresponding keys.
 - **CC124–127 — Channel Mode messages:** Current active notes are released using note-off semantics. The single Piano-SSM instrument does not switch to multi-mode/omni/mono voice allocation.
 
@@ -78,7 +78,7 @@ The engine test suite now covers:
 - Polyphony and independent state across 16 channels.
 - Sustain threshold, sustain release, re-strike and sostenuto capture behaviour.
 - Soft pedal velocity scaling.
-- 14-bit CC7/39 volume and CC11/43 expression, including the CC7=100/CC11=127 default and square-law amplitude curve.
+- 14-bit CC7/39 volume and CC11/43 expression, including the CC7=100/CC11=127 defaults and the deliberate separation from the model's trained velocity input.
 - CC120, CC121, CC123 and CC124–127 channel-mode semantics.
 - Pitch-bend value parsing, channel pressure, poly pressure and program-change parsing.
 - MIDI reset behaviour.

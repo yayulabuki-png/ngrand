@@ -143,12 +143,8 @@ void MidiState::snapshot(float* u88) const {
         const int note = k + 21;
         float best = 0.0f;
         for (const auto& c : ch_) {
-            if (!(c.down[note] || c.held[note] || c.latched[note])) continue;
-            const float volume = static_cast<float>(c.volume14) / 16383.0f;
-            const float expression = static_cast<float>(c.expression14) / 16383.0f;
-            // MIDI's recommended Channel Volume / Expression response is square-law.
-            const float level = volume * volume * expression * expression;
-            best = std::max(best, c.vel[note] * level);
+            if ((c.down[note] || c.held[note] || c.latched[note]) && c.vel[note] > best)
+                best = c.vel[note];
         }
         u88[k] = best;
     }
