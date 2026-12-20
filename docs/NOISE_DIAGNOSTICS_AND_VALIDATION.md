@@ -150,6 +150,10 @@ The zero difference is expected because the processor and the independent refere
 
 ## 5. Failed test and correction
 
+### Reference-generator import correction
+
+An earlier version of the held-note reference generator imported the upstream associative-scan module as `src.model.associative_scan`. That import path did not exist in the upstream checkout layout used by CI: the upstream loader registers the model package under the `s_edge_pkg` namespace. The reference generator was corrected to import `s_edge_pkg.associative_scan`. This was a test-tooling/import-path fix, not a synthesis-kernel change. The corrected PyTorch reference-generation step passed in [run 50680698912](https://github.com/yayulabuki-png/ngrand/actions/runs/50680698912).
+
 The first host-integration run, [50683508996](https://github.com/yayulabuki-png/ngrand/actions/runs/50683508996), built the plug-in and passed the 88 engine checks. The host integration test also passed the L/XL block-continuity comparisons, but its tone test failed because it required Windowed-Sinc relative RMS error below 0.1% (`1.0e-3`). The measured Windowed-Sinc response was consistently about 1.0% below unity gain.
 
 The failure was in the test's acceptance assumption, not a compiler or build failure. The follow-up test change measured gain and phase separately, made the observed pass-band allowance explicit at 1.1%, and retained a tight phase-error bound of 1e-3 rad. The implementation was not changed merely to make the test pass, and the tone measurements remain printed and written to the diagnostic report.
