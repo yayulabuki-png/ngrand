@@ -192,7 +192,7 @@ bool runCase(const juce::File& bankFile,
     const bool ok = countersOk && sampleCountOk && audioOk;
 
     const juce::String sizeName(pssm::modelSizeName(size));
-    const juce::String stem = "host48_" + sizeName + "_block" + juce::String(blockSize);
+    const juce::String stem = juce::String("host48_") + sizeName + "_block" + juce::String(blockSize);
     const bool wavsOk =
         writeFloatWav(outputDir.getChildFile(stem + "_host441.wav"), source441, 44100) &&
         writeFloatWav(outputDir.getChildFile(stem + "_host480.wav"), actual480, 48000) &&
@@ -206,7 +206,7 @@ bool runCase(const juce::File& bankFile,
                 static_cast<unsigned long long>(resets480),
                 static_cast<unsigned long long>(dropped480), wavsOk ? "saved" : "write-error");
 
-    report << "{\"size\":\"" << sizeName << "\",\"block_size\":" << blockSize
+    report << "{\"size\":\"" << sizeName.toStdString() << "\",\"block_size\":" << blockSize
            << ",\"source_samples\":" << source441.size()
            << ",\"host_samples\":" << actual480.size()
            << ",\"resampler_consumed\":" << consumed
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
     const juce::File outputDir = argc >= 3
         ? juce::File(argv[2])
         : juce::File::getCurrentWorkingDirectory().getChildFile("host_diagnostics");
-    if (!outputDir.createDirectory()) {
+    if (outputDir.createDirectory().failed()) {
         std::fprintf(stderr, "cannot create output directory: %s\n",
                      outputDir.getFullPathName().toRawUTF8());
         return 2;
