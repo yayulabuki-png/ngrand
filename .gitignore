@@ -1,0 +1,42 @@
+# Build artifacts
+build/
+cmake-build-*/
+out/
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# Model weights (generated / large / licensed)
+*.ssmw
+models/
+upstream/
+weights_sha256.txt
+
+# Golden / test data
+*.golden.bin
+golden/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs / reports generated locally
+*.log
+test_results.json
+simd_machine_code.json
