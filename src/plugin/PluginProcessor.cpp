@@ -43,13 +43,17 @@ float calibrateOutputGain(pssm::Synth& synth, const pssm::Model& model) {
         };
         synth.process(samples.data(), totalSamples, events, 2);
 
-        for (int i = measureStart; i < noteOff; ++i) {
+        // Include the transient and release in the peak safety bound, while using
+        // only the sustained portion for the target RMS calculation.
+        for (int i = 0; i < totalSamples; ++i) {
             const float value = samples[static_cast<size_t>(i)];
             if (!std::isfinite(value))
                 continue;
-            squareSum += static_cast<double>(value) * value;
             measuredPeak = juce::jmax(measuredPeak, std::abs(value));
-            ++measuredSamples;
+            if (i >= measureStart && i < noteOff) {
+                squareSum += static_cast<double>(value) * value;
+                ++measuredSamples;
+            }
         }
     }
 
