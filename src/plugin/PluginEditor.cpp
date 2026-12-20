@@ -207,9 +207,9 @@ void PianoSSMStatusPanel::paint(juce::Graphics& g) {
 
 PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     : AudioProcessorEditor(&processor), processor_(processor), keyboard_(processor) {
-    setSize(1080, 760);
+    setSize(1000, 700);
     setResizable(true, true);
-    setResizeLimits(840, 650, 1500, 1100);
+    setResizeLimits(900, 650, 1400, 1000);
     setLookAndFeel(&lookAndFeel_);
 
     styleLabel(titleLabel_, "PIANO-SSM", 25.0f, kText, true);
