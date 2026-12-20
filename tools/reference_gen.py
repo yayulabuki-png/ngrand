@@ -24,13 +24,14 @@ def main():
     ap.add_argument("--frames", type=int, default=800)
     a = ap.parse_args()
     up = os.path.abspath(a.upstream)
+    out_dir = os.path.abspath(a.out)
     os.chdir(up)
     sys.path.insert(0, up)
     import torch
     import src.s_edge as s_edge
     import src.models.PianoSSM as M
 
-    os.makedirs(a.out, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     midi_rate = {16000: 1000, 24000: 1200, 44100: 1764}
     summary = []
     pdir = os.path.join(up, "pretrained_models")
@@ -69,7 +70,7 @@ def main():
         if out.shape != (a.frames * copy,):
             raise RuntimeError(f"{fn}: unexpected golden output shape {out.shape}, expected {(a.frames * copy,)}")
         name = fn[: -len("_model.pth")]
-        with open(os.path.join(a.out, name + ".golden.bin"), "wb") as f:
+        with open(os.path.join(out_dir, name + ".golden.bin"), "wb") as f:
             f.write(struct.pack("<3I", a.frames, head, copy))
             f.write(roll.astype("<f4").tobytes())
             f.write(out.astype("<f4").tobytes())
@@ -80,7 +81,7 @@ def main():
 
     if len(summary) != 9:
         raise RuntimeError(f"expected 9 Golden Reference files, generated {len(summary)}")
-    with open(os.path.join(a.out, "golden_summary.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out_dir, "golden_summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     print(f"{len(summary)} golden files written (torch {torch.__version__})")
 
