@@ -4,6 +4,8 @@
 
 #include "PluginProcessor.h"
 
+#include <memory>
+
 class PianoSSMKeyboard final : public juce::Component {
 public:
     explicit PianoSSMKeyboard(PianoSSMProcessor& processor);
@@ -51,6 +53,7 @@ private:
     juce::TextButton browseButton_{"Load Model Bank"};
     juce::TextButton applyButton_{"Apply Selection"};
     PianoSSMKeyboard keyboard_;
+    std::unique_ptr<juce::FileChooser> chooser_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PianoSSMEditor)
 };

@@ -191,23 +191,36 @@ void PianoSSMEditor::resized() {
 }
 
 void PianoSSMEditor::browseForBank() {
-    juce::FileChooser chooser("Select the combined Piano-SSM model bank",
-                              juce::File::getSpecialLocation(juce::File::userHomeDirectory),
-                              "*.pssmb");
-    if (!chooser.browseForFileToOpen()) return;
+    chooser_ = std::make_unique<juce::FileChooser>(
+        "Select the combined Piano-SSM model bank",
+        juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+        "*.pssmb");
 
-    juce::String error;
-    if (processor_.loadModelBank(chooser.getResult(), error)) {
-        bankLabel_.setText(chooser.getResult().getFileName(), juce::dontSendNotification);
-        sizeBox_.setSelectedId(static_cast<int>(processor_.getSelectedSize()), juce::dontSendNotification);
-        rateBox_.setSelectedId(processor_.getSelectedSampleRate(), juce::dontSendNotification);
-        yearBox_.setSelectedId(static_cast<int>(processor_.getSelectedYear()), juce::dontSendNotification);
-        statusLabel_.setText("Model bank loaded - " + juce::String(processor_.getModelChoices().size()) +
-                             " models available", juce::dontSendNotification);
-    } else {
-        statusLabel_.setText("Load failed: " + error, juce::dontSendNotification);
-    }
-    refreshChoices();
+    juce::Component::SafePointer<PianoSSMEditor> safeThis(this);
+    chooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            const auto selectedFile = chooser.getResult();
+            if (selectedFile == juce::File()) return;
+
+            juce::String error;
+            if (safeThis->processor_.loadModelBank(selectedFile, error)) {
+                safeThis->bankLabel_.setText(selectedFile.getFileName(), juce::dontSendNotification);
+                safeThis->sizeBox_.setSelectedId(static_cast<int>(safeThis->processor_.getSelectedSize()),
+                                                  juce::dontSendNotification);
+                safeThis->rateBox_.setSelectedId(safeThis->processor_.getSelectedSampleRate(),
+                                                  juce::dontSendNotification);
+                safeThis->yearBox_.setSelectedId(static_cast<int>(safeThis->processor_.getSelectedYear()),
+                                                  juce::dontSendNotification);
+                safeThis->statusLabel_.setText(
+                    "Model bank loaded - " + juce::String(safeThis->processor_.getModelChoices().size()) +
+                    " models available", juce::dontSendNotification);
+            } else {
+                safeThis->statusLabel_.setText("Load failed: " + error, juce::dontSendNotification);
+            }
+            safeThis->refreshChoices();
+        });
 }
 
 void PianoSSMEditor::refreshChoices() {
