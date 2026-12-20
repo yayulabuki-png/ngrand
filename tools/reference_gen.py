@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate Golden Reference outputs using the original Piano-SSM PyTorch models."""
-import argparse, os, re, struct, sys, json
+import argparse, json, os, re, struct, sys
 import numpy as np
 
 
@@ -47,6 +47,7 @@ def main():
             f"expected exactly 9 pinned checkpoints; missing={sorted(expected_names - set(checkpoint_names))}, "
             f"extra={sorted(set(checkpoint_names) - expected_names)}"
         )
+
     for fn in checkpoint_names:
         m = re.match(r"(PianoSSM_(?:S|L|XL)_MH)_maestro_all_(\d+)_model\.pth$", fn)
         if not m:
@@ -55,26 +56,31 @@ def main():
         sr = int(m.group(2))
         model = cls(sample_rate=sr, midi_rate=midi_rate[sr], activation=torch.nn.Tanh(),
                     model_base=s_edge, n_instruments=10, step_scale=1.0)
-        model.load_state_dict(torch.load(os.path.join(pdir, fn), weights_only=True))
+        checkpoint = torch.load(os.path.join(pdir, fn), map_location="cpu", weights_only=True)
+        model.load_state_dict(checkpoint)
+        model.cpu()
         model.eval()
         roll = make_roll(a.frames, 4242)
         head = 3
         with torch.no_grad():
             out = model({"midi": torch.from_numpy(roll)[None], "year": torch.tensor([head])})["audio"]
-        out = out.squeeze().numpy().astype(np.float32)
+        out = out.squeeze().cpu().numpy().astype(np.float32)
         copy = sr // midi_rate[sr]
-        assert out.shape == (a.frames * copy,), out.shape
+        if out.shape != (a.frames * copy,):
+            raise RuntimeError(f"{fn}: unexpected golden output shape {out.shape}, expected {(a.frames * copy,)}")
         name = fn[: -len("_model.pth")]
         with open(os.path.join(a.out, name + ".golden.bin"), "wb") as f:
             f.write(struct.pack("<3I", a.frames, head, copy))
             f.write(roll.astype("<f4").tobytes())
             f.write(out.astype("<f4").tobytes())
         rms = float(np.sqrt(np.mean(out.astype(np.float64) ** 2)))
-        summary.append({"model": name, "frames": a.frames, "head": head, "samples": int(out.size), "rms": rms})
+        summary.append({"model": name, "frames": a.frames, "head": head,
+                        "samples": int(out.size), "rms": rms})
         print(f"{name:42s} samples={out.size} rms={rms:.4f}")
+
     if len(summary) != 9:
         raise RuntimeError(f"expected 9 Golden Reference files, generated {len(summary)}")
-    with open(os.path.join(a.out, "golden_summary.json"), "w") as f:
+    with open(os.path.join(a.out, "golden_summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     print(f"{len(summary)} golden files written (torch {torch.__version__})")
 
