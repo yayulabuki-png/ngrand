@@ -9,6 +9,15 @@
 #include <string>
 #include <utility>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
+
 namespace {
 constexpr int kMaxSourceRatio = 8;
 
@@ -21,6 +30,23 @@ int calculateResamplerLatencySamples(int sourceRate, double hostRate) noexcept {
         return 0;
     return juce::jmax(0, static_cast<int>(std::lround(
         juce::WindowedSincInterpolator::getBaseLatency() / speedRatio)));
+}
+
+juce::File getCurrentPluginModuleFile() noexcept {
+#if JUCE_WINDOWS
+    HMODULE module = nullptr;
+    const auto address = reinterpret_cast<LPCWSTR>(&createPluginFilter);
+    constexpr DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if (GetModuleHandleExW(flags, address, &module)) {
+        std::array<wchar_t, 32768> path{};
+        const DWORD length = GetModuleFileNameW(module, path.data(),
+                                                static_cast<DWORD>(path.size()));
+        if (length > 0 && length < path.size())
+            return juce::File(juce::String::fromWideCharPointer(path.data()));
+    }
+#endif
+    return juce::File::getSpecialLocation(juce::File::currentApplicationFile);
 }
 
 struct RealtimeMeter {
@@ -290,16 +316,26 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 void PianoSSMProcessor::tryLoadDefaultBank() {
-    const auto executable = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
+    const auto moduleFile = getCurrentPluginModuleFile();
+    const auto moduleDirectory = moduleFile.getParentDirectory();
+
+    // A Windows VST3 binary lives at:
+    // <bundle>\\Contents\\x86_64-win\\Piano-SSM.vst3
+    // The packaged model bank is stored at:
+    // <bundle>\\Contents\\Resources\\PianoSSM_Bank.pssmb
+    const auto vst3Resources = moduleDirectory.getParentDirectory()
+                                   .getChildFile("Resources")
+                                   .getChildFile("PianoSSM_Bank.pssmb");
+    const auto besideModule = moduleDirectory.getChildFile("PianoSSM_Bank.pssmb");
     const auto appData = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                              .getChildFile("PianoSSM").getChildFile("PianoSSM_Bank.pssmb");
-    const juce::File besideExecutable = executable.getParentDirectory().getChildFile("PianoSSM_Bank.pssmb");
-    if (besideExecutable.existsAsFile()) {
+
+    for (const auto& candidate : {vst3Resources, besideModule, appData}) {
+        if (!candidate.existsAsFile())
+            continue;
         juce::String ignored;
-        loadModelBank(besideExecutable, ignored);
-    } else if (appData.existsAsFile()) {
-        juce::String ignored;
-        loadModelBank(appData, ignored);
+        if (loadModelBank(candidate, ignored))
+            return;
     }
 }
 
