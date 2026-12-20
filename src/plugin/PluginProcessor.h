@@ -50,6 +50,20 @@ public:
 
     void setVirtualNote(int note, uint8_t velocity) noexcept;
 
+    void setMasterGain(float linearGain) noexcept;
+    float getMasterGain() const noexcept { return masterGain_.load(std::memory_order_relaxed); }
+    void requestMidiReset() noexcept { midiResetPending_.store(true, std::memory_order_release); }
+
+    // Lock-free telemetry snapshots for the editor's LCD. These are written by the audio thread.
+    int getActiveNoteCount() const noexcept { return activeNoteCount_.load(std::memory_order_relaxed); }
+    uint32_t getLastMidiEvent() const noexcept { return lastMidiEvent_.load(std::memory_order_relaxed); }
+    uint64_t getMidiEventCount() const noexcept { return midiEventCount_.load(std::memory_order_relaxed); }
+    uint64_t getDroppedMidiEventCount() const noexcept { return droppedMidiEvents_.load(std::memory_order_relaxed); }
+    float getOutputPeak() const noexcept { return outputPeak_.load(std::memory_order_relaxed); }
+    float getRealtimeLoadPercent() const noexcept { return realtimeLoadPercent_.load(std::memory_order_relaxed); }
+    uint64_t getRealtimeLateCount() const noexcept { return realtimeLateCount_.load(std::memory_order_relaxed); }
+    int getHostSampleRate() const noexcept { return hostSampleRateDisplay_.load(std::memory_order_relaxed); }
+
 private:
     struct RuntimeSlot {
         pssm::Model model;
@@ -86,6 +100,21 @@ private:
     std::vector<float> sourceScratch_;
     std::array<int, kMaxHostBlock> hostToSource_{};
     std::array<pssm::MidiEvent, kMaxMidiEvents> eventScratch_{};
+
+    std::atomic<float> masterGain_{1.0f};
+    std::atomic<bool> midiResetPending_{false};
+    std::atomic<int> hostSampleRateDisplay_{44100};
+    std::atomic<int> activeNoteCount_{0};
+    std::atomic<uint32_t> lastMidiEvent_{0}; // status:data1:data2 in bits 16..0
+    std::atomic<uint64_t> midiEventCount_{0};
+    std::atomic<uint64_t> droppedMidiEvents_{0};
+    std::atomic<float> outputPeak_{0.0f};
+    std::atomic<float> realtimeLoadPercent_{0.0f};
+    std::atomic<uint64_t> realtimeLateCount_{0};
+
+    // Audio-thread-only state. Gain follows the UI target with a 10 ms exponential ramp.
+    float currentGain_ = 1.0f;
+    float gainSmoothingCoeff_ = 0.01f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PianoSSMProcessor)
 };

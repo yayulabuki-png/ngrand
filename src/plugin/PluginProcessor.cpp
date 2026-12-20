@@ -4,13 +4,40 @@
 #include "cpu_features.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <utility>
 
 namespace {
 constexpr int kMaxSourceRatio = 8;
-constexpr int kMidiDataBytes = 3;
+
+struct RealtimeMeter {
+    RealtimeMeter(std::atomic<float>& loadValue,
+                  std::atomic<uint64_t>& lateCount,
+                  double rate,
+                  int blockSamples) noexcept
+        : load(loadValue), late(lateCount), sampleRate(rate), samples(blockSamples),
+          start(std::chrono::steady_clock::now()) {}
+
+    ~RealtimeMeter() noexcept {
+        if (samples <= 0 || sampleRate <= 0.0) {
+            load.store(0.0f, std::memory_order_relaxed);
+            return;
+        }
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double budget = static_cast<double>(samples) / sampleRate;
+        load.store(static_cast<float>(100.0 * elapsed / budget), std::memory_order_relaxed);
+        // This measures callback time exceeding one block period, not a hardware/driver xrun counter.
+        if (elapsed > budget) late.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    std::atomic<float>& load;
+    std::atomic<uint64_t>& late;
+    double sampleRate;
+    int samples;
+    std::chrono::steady_clock::time_point start;
+};
 }
 
 PianoSSMProcessor::PianoSSMProcessor()
@@ -25,8 +52,11 @@ const juce::String PianoSSMProcessor::getName() const {
 
 void PianoSSMProcessor::prepareToPlay(double sampleRate, int samplesPerBlockExpected) {
     hostSampleRate_ = sampleRate > 1.0 ? sampleRate : 44100.0;
+    hostSampleRateDisplay_.store(static_cast<int>(std::lround(hostSampleRate_)), std::memory_order_relaxed);
     maxBlockSize_ = juce::jlimit(64, kMaxHostBlock, juce::jmax(64, samplesPerBlockExpected));
     sourceScratch_.resize(static_cast<size_t>(maxBlockSize_) * kMaxSourceRatio + 64);
+    gainSmoothingCoeff_ = 1.0f - std::exp(-1.0f / (0.010f * static_cast<float>(hostSampleRate_)));
+    currentGain_ = masterGain_.load(std::memory_order_relaxed);
 
     const int active = activeSlot_.load(std::memory_order_acquire);
     if (active >= 0) {
@@ -42,6 +72,10 @@ void PianoSSMProcessor::releaseResources() {
 bool PianoSSMProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     const auto output = layouts.getMainOutputChannelSet();
     return output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo();
+}
+
+void PianoSSMProcessor::setMasterGain(float linearGain) noexcept {
+    masterGain_.store(juce::jlimit(0.0f, 1.0f, linearGain), std::memory_order_relaxed);
 }
 
 int PianoSSMProcessor::acquireActiveSlot() noexcept {
@@ -64,6 +98,8 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedNoDenormals noDenormals;
     const int totalSamples = buffer.getNumSamples();
     const int channels = buffer.getNumChannels();
+    RealtimeMeter meter(realtimeLoadPercent_, realtimeLateCount_, hostSampleRate_, totalSamples);
+
     if (channels == 0 || totalSamples == 0) {
         midiMessages.clear();
         return;
@@ -75,11 +111,20 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
     const int slotIndex = acquireActiveSlot();
     if (slotIndex < 0) {
+        activeNoteCount_.store(0, std::memory_order_relaxed);
+        outputPeak_.store(0.0f, std::memory_order_relaxed);
         midiMessages.clear();
         return;
     }
 
     auto& slot = slots_[static_cast<size_t>(slotIndex)];
+    if (midiResetPending_.exchange(false, std::memory_order_acq_rel)) {
+        slot.synth.resetMidi(); // clear keys and pedals; the recurrent audio tail continues to decay
+        for (auto& note : virtualNotes_) note.store(0, std::memory_order_relaxed);
+        std::fill_n(previousVirtualNotes_, 128, uint8_t(0));
+        activeNoteCount_.store(0, std::memory_order_relaxed);
+    }
+
     if (lastAudioSlot_ != slotIndex) {
         std::fill_n(previousVirtualNotes_, 128, uint8_t(0));
         lastAudioSlot_ = slotIndex;
@@ -116,8 +161,15 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
         int eventCount = 0;
         auto addEvent = [&](int sourceOffset, uint8_t status, uint8_t data1, uint8_t data2) {
-            if (eventCount >= kMaxMidiEvents) return;
+            if (eventCount >= kMaxMidiEvents) {
+                droppedMidiEvents_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
             eventScratch_[static_cast<size_t>(eventCount++)] = {sourceOffset, status, data1, data2};
+            lastMidiEvent_.store((static_cast<uint32_t>(status) << 16) |
+                                 (static_cast<uint32_t>(data1) << 8) |
+                                  static_cast<uint32_t>(data2), std::memory_order_relaxed);
+            midiEventCount_.fetch_add(1, std::memory_order_relaxed);
         };
 
         // On-screen keyboard transitions are emitted at the start of the current block.
@@ -163,6 +215,20 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
         blockStart += blockSamples;
     }
+
+    // Smooth master gain in the audio thread to avoid zipper noise, then publish a peak meter.
+    const float targetGain = masterGain_.load(std::memory_order_relaxed);
+    float gain = currentGain_;
+    float blockPeak = 0.0f;
+    for (int i = 0; i < totalSamples; ++i) {
+        gain += (targetGain - gain) * gainSmoothingCoeff_;
+        const float sample = output[i] * gain;
+        output[i] = sample;
+        blockPeak = juce::jmax(blockPeak, std::abs(sample));
+    }
+    currentGain_ = gain;
+    outputPeak_.store(blockPeak, std::memory_order_relaxed);
+    activeNoteCount_.store(slot.synth.midi().activeKeys(), std::memory_order_relaxed);
 
     for (int ch = 1; ch < channels; ++ch)
         buffer.copyFrom(ch, 0, buffer, 0, 0, totalSamples);
@@ -306,6 +372,7 @@ void PianoSSMProcessor::getStateInformation(juce::MemoryBlock& destData) {
     xml.setAttribute("size", selectedSize_.load(std::memory_order_relaxed));
     xml.setAttribute("sampleRate", selectedSampleRate_.load(std::memory_order_relaxed));
     xml.setAttribute("year", static_cast<int>(selectedYear_.load(std::memory_order_relaxed)));
+    xml.setAttribute("masterGain", static_cast<double>(masterGain_.load(std::memory_order_relaxed)));
     copyXmlToBinary(xml, destData);
 }
 
@@ -313,6 +380,7 @@ void PianoSSMProcessor::setStateInformation(const void* data, int sizeInBytes) {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml == nullptr || !xml->hasTagName("PSSMState")) return;
 
+    setMasterGain(static_cast<float>(xml->getDoubleAttribute("masterGain", 1.0)));
     const juce::File bankFile(xml->getStringAttribute("bank"));
     const auto sizeValue = xml->getIntAttribute("size", static_cast<int>(pssm::ModelSize::L));
     const auto size = sizeValue == static_cast<int>(pssm::ModelSize::XL) ? pssm::ModelSize::XL
