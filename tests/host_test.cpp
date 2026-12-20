@@ -112,6 +112,11 @@ bool renderProcessor(const juce::File& bankFile,
     }
 
     processor.setMasterGain(1.0f);
+    const float autoGain = processor.getAutoGainLinear();
+    if (!std::isfinite(autoGain) || autoGain < 0.25f || autoGain > 2.82f) {
+        error = "invalid model output calibration gain: " + std::to_string(autoGain);
+        return false;
+    }
     processor.prepareToPlay(static_cast<double>(hostRate), blockSize);
     const int expectedLatency = hostRate == 44100 ? 0 : static_cast<int>(std::lround(
         juce::WindowedSincInterpolator::getBaseLatency() * hostRate / 44100.0));
@@ -205,6 +210,7 @@ bool runCase(const juce::File& bankFile,
         writeFloatWav(outputDir.getChildFile(stem + "_host480.wav"), actual480, 48000) &&
         writeFloatWav(outputDir.getChildFile(stem + "_expected480.wav"), expected480, 48000);
 
+    const float autoGain = 1.0f; // calibration was applied identically to the 44.1/48 kHz paths
     std::printf("[%s] %s block=%d consumed=%d/%zu maxDiff=%.3e relRms=%.3e "
                 "outRms=%.6g resets=%llu dropped=%llu wavs=%s\n",
                 ok && wavsOk ? "PASS" : "FAIL", sizeName.toRawUTF8(), blockSize,
