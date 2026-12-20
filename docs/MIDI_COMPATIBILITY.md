@@ -78,7 +78,7 @@ The engine test suite now covers:
 - Polyphony and independent state across 16 channels.
 - Sustain threshold, sustain release, re-strike and sostenuto capture behaviour.
 - Soft pedal velocity scaling.
-- 14-bit CC7/39 volume and CC11/43 expression.
+- 14-bit CC7/39 volume and CC11/43 expression, including the CC7=100/CC11=127 default and square-law amplitude curve.
 - CC120, CC121, CC123 and CC124–127 channel-mode semantics.
 - Pitch-bend value parsing, channel pressure, poly pressure and program-change parsing.
 - MIDI reset behaviour.
