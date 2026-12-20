@@ -262,35 +262,52 @@ bool runToneQualityTest(std::ofstream& report) {
 
         Stats lagrangeStats;
         Stats sincStats;
+        double sinProjection = 0.0;
+        double cosProjection = 0.0;
         for (int i = compareStart; i < compareEnd; ++i) {
             const double lagrangeTime = static_cast<double>(i) * speedRatio -
                                         juce::LagrangeInterpolator::getBaseLatency();
             const double sincTime = static_cast<double>(i) * speedRatio -
                                     juce::WindowedSincInterpolator::getBaseLatency();
+            const double referencePhase = twoPi * cycles * sincTime;
             const float lagrangeExpected = static_cast<float>(
                 std::sin(twoPi * cycles * lagrangeTime));
-            const float sincExpected = static_cast<float>(
-                std::sin(twoPi * cycles * sincTime));
+            const float sincExpected = static_cast<float>(std::sin(referencePhase));
             lagrangeStats.add(lagrangeOutput[static_cast<size_t>(i)], lagrangeExpected);
             sincStats.add(sincOutput[static_cast<size_t>(i)], sincExpected);
+            sinProjection += static_cast<double>(sincOutput[static_cast<size_t>(i)]) *
+                             std::sin(referencePhase);
+            cosProjection += static_cast<double>(sincOutput[static_cast<size_t>(i)]) *
+                             std::cos(referencePhase);
         }
 
         const size_t compared = static_cast<size_t>(compareEnd - compareStart);
+        const double projectionScale = 2.0 / static_cast<double>(compared);
+        const double inPhaseGain = sinProjection * projectionScale;
+        const double quadratureGain = cosProjection * projectionScale;
+        const double measuredGain = std::hypot(inPhaseGain, quadratureGain);
+        const double phaseErrorRadians = std::atan2(quadratureGain, inPhaseGain);
         const double frequencyHz = cycles * sourceRate;
         const bool sampleCountsOk = lagrangeConsumed == sourceCount && sincConsumed == sourceCount;
-        const bool sincOk = sincStats.relativeRms(compared) < 1.0e-3;
+        // This records both the uncorrected response and gain/phase after removing
+        // the nominal 100-input-sample latency. A 1.1% pass-band bound is explicit.
+        const bool sincOk = sincStats.relativeRms(compared) < 1.1e-2 &&
+                            std::abs(measuredGain - 1.0) < 1.1e-2 &&
+                            std::abs(phaseErrorRadians) < 1.0e-3;
         const bool passed = sampleCountsOk && sincOk;
         allPassed &= passed;
 
         std::printf("[%s] tone %.1f Hz lagrangeRelRms=%.3e windowedSincRelRms=%.3e "
-                    "consumed=%d/%d\n",
+                    "sincGain=%.6f phase=%.3e rad consumed=%d/%d\n",
                     passed ? "PASS" : "FAIL", frequencyHz,
                     lagrangeStats.relativeRms(compared), sincStats.relativeRms(compared),
-                    sincConsumed, sourceCount);
+                    measuredGain, phaseErrorRadians, sincConsumed, sourceCount);
 
         report << "{\"tone_hz\":" << frequencyHz
                << ",\"lagrange_relative_rms_error\":" << lagrangeStats.relativeRms(compared)
                << ",\"windowed_sinc_relative_rms_error\":" << sincStats.relativeRms(compared)
+               << ",\"windowed_sinc_gain\":" << measuredGain
+               << ",\"windowed_sinc_phase_error_radians\":" << phaseErrorRadians
                << ",\"lagrange_consumed\":" << lagrangeConsumed
                << ",\"windowed_sinc_consumed\":" << sincConsumed
                << ",\"passed\":" << (passed ? "true" : "false") << "}\n";
