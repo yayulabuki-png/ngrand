@@ -1,7 +1,6 @@
 #pragma once
 
 #include <juce_audio_utils/juce_audio_utils.h>
-#include <juce_audio_basics/utilities/juce_Interpolators.h>
 
 #include "model_bank.h"
 #include "synth.h"
