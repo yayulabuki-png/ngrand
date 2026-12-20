@@ -39,9 +39,10 @@ It reports whether cl.exe, cmake, git and Python are visible on PATH.
 ```cmd
 git clone https://github.com/domdal/piano-ssm upstream\piano-ssm
 python tools\convert_models.py --pretrained upstream\piano-ssm\pretrained_models --out build\models
+python tools\pack_model_bank.py --models build\models --out build\PianoSSM_Bank.pssmb --manifest build\model_bank_manifest.json
 ```
 
-(The conversion step is also performed automatically by the GitHub Actions workflow.)
+(The conversion and single-file model-bank packaging steps are also performed automatically by the GitHub Actions workflow.)
 
 ## 4. Building
 
@@ -73,7 +74,7 @@ RUN.bat
 or manually:
 
 ```cmd
-build\Release\pssm_tests.exe --models build\models
+build\Release\pssm_tests.exe --models build\models --bank build\PianoSSM_Bank.pssmb
 ```
 
 ## 6. Cleaning
@@ -104,6 +105,7 @@ build\Release\pssm_core.lib
 
 Headers are under src\core\. Add the include path and link against the library. The public API surface is:
 
+- pssm::ModelBank (enumerate/select S, L, XL and engine sample rate)
 - pssm::Model
 - pssm::SsmNet
 - pssm::MidiState

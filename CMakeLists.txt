@@ -12,6 +12,7 @@ endif()
 add_library(pssm_core STATIC
   src/core/cpu_features.cpp
   src/core/ssm_model.cpp
+  src/core/model_bank.cpp
   src/core/ssm_kernel_scalar.cpp
   src/core/ssm_kernel_avx2.cpp
   src/core/ssm_net.cpp

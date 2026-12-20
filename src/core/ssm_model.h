@@ -46,6 +46,9 @@ public:
     Model& operator=(Model&&) = default;
 
     static bool load(const std::string& path, Model& out, std::string& err);
+    // Copies one .ssmw payload into aligned owned memory; intended for non-realtime model selection.
+    static bool loadFromMemory(const void* data, size_t bytes, const std::string& modelName,
+                               Model& out, std::string& err);
 
     std::string name;
     int sampleRate = 0;
@@ -63,6 +66,8 @@ public:
     size_t fileBytes = 0;
 
 private:
+    static bool loadOwnedBuffer(AlignedArray<unsigned char> blob, size_t bytes,
+                                const std::string& modelName, Model& out, std::string& err);
     AlignedArray<unsigned char> blob_;
 };
 

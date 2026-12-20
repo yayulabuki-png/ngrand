@@ -62,6 +62,10 @@ jobs:
         run: |
           python tools/convert_models.py --pretrained upstream/piano-ssm/pretrained_models --out build/models
 
+      - name: Package selectable model bank
+        run: |
+          python tools/pack_model_bank.py --models build/models --out build/PianoSSM_Bank.pssmb --manifest build/model_bank_manifest.json
+
       - name: Generate golden outputs with the ORIGINAL PyTorch models
         run: |
           python tools/reference_gen.py --upstream upstream/piano-ssm --out build/golden
@@ -112,7 +116,7 @@ jobs:
 
       - name: Engine tests (models, SIMD vs scalar, PyTorch golden, MIDI, phase, real-time)
         run: |
-          build\Release\pssm_tests.exe --models build/models --golden build/golden --report build/test_results.json
+          build\Release\pssm_tests.exe --models build/models --golden build/golden --bank build/PianoSSM_Bank.pssmb --report build/test_results.json
 
       - name: Upload results
         if: always()
@@ -125,6 +129,8 @@ jobs:
             build/avx2_disasm.txt
             build/scalar_disasm.txt
             build/models/model_inventory.json
+            build/PianoSSM_Bank.pssmb
+            build/model_bank_manifest.json
             build/golden/golden_summary.json
             weights_sha256.txt
           if-no-files-found: warn

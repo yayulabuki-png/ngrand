@@ -14,6 +14,7 @@
 
 #include "cpu_features.h"
 #include "midi_state.h"
+#include "model_bank.h"
 #include "ssm_net.h"
 #include "synth.h"
 
@@ -470,14 +471,78 @@ static void testNotSilent(const Model& m, Kernel kind) {
            fmt("rms=%.4g peak=%.4g finite=%d", rms, peak, finite));
 }
 
+
+static void testModelBank(const std::string& bankPath, const std::vector<std::string>& files) {
+    if (bankPath.empty()) {
+        skipped("model_bank.selection", "no --bank path supplied");
+        return;
+    }
+    ModelBank bank;
+    std::string err;
+    if (!bank.open(bankPath, err)) {
+        record("model_bank.open", false, err);
+        return;
+    }
+
+    bool ok = bank.count() == 9;
+    std::string detail = fmt("entries=%zu (expected 9); ", bank.count());
+    for (size_t i = 0; i < bank.count(); ++i) {
+        const ModelChoice* option = bank.choice(i);
+        if (!option) { ok = false; detail += "missing choice; "; continue; }
+        const int found = bank.find(option->size, option->sampleRate);
+        Model selected;
+        std::string loadError;
+        const bool loaded = bank.load(i, selected, loadError);
+        const bool metadata = loaded && found == static_cast<int>(i) &&
+            selected.sampleRate == option->sampleRate &&
+            selected.stateSize == option->stateSize &&
+            selected.nHeads == option->headCount &&
+            option->headIndexForYear(2018) == 9;
+        ok &= metadata;
+        if (!metadata) detail += option->id + ": " + (loadError.empty() ? "metadata/selection mismatch" : loadError) + "; ";
+    }
+    ok &= bank.find(ModelSize::S, 16000) >= 0;
+    ok &= bank.find(ModelSize::L, 24000) >= 0;
+    ok &= bank.find(ModelSize::XL, 44100) >= 0;
+    ok &= bank.find(ModelSize::XL, 96000) == -1;
+
+    // Confirm that choosing a bundle entry produces the same audio as loading that
+    // exact .ssmw file directly. This also exercises head/year selection.
+    const std::string directPath = findModel(files, "XL_MH_maestro_all_44100");
+    Model packedModel, directModel;
+    const bool packedLoaded = bank.load(ModelSize::XL, 44100, packedModel, err);
+    const bool directLoaded = !directPath.empty() && Model::load(directPath, directModel, err);
+    bool sameAudio = packedLoaded && directLoaded;
+    if (sameAudio) {
+        const Kernel kernel = cpuFeatures().usable() ? Kernel::AVX2FMA3 : Kernel::Scalar;
+        Synth packedSynth, directSynth;
+        sameAudio = packedSynth.prepare(&packedModel, kernel) && directSynth.prepare(&directModel, kernel);
+        packedSynth.setHead(9);
+        directSynth.setHead(9);
+        const MidiEvent events[] = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {1024, 0x80, 60, 0}};
+        std::vector<float> packedOut(2048), directOut(2048);
+        if (sameAudio) {
+            packedSynth.process(packedOut.data(), static_cast<int>(packedOut.size()), events, 3);
+            directSynth.process(directOut.data(), static_cast<int>(directOut.size()), events, 3);
+            for (size_t i = 0; i < packedOut.size(); ++i)
+                if (packedOut[i] != directOut[i]) { sameAudio = false; break; }
+        }
+    }
+    ok &= sameAudio;
+    detail += sameAudio ? "9 models selectable; XL_44100/head 2018 matches direct .ssmw output bit-for-bit"
+                        : "bundle/direct model output mismatch";
+    record("model_bank.selection", ok, detail);
+}
+
 int main(int argc, char** argv) {
-    std::string modelsDir = "models", goldenDir, report = "test_results.json";
+    std::string modelsDir = "models", goldenDir, report = "test_results.json", bankPath;
     bool quick = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--models" && i + 1 < argc) modelsDir = argv[++i];
         else if (a == "--golden" && i + 1 < argc) goldenDir = argv[++i];
         else if (a == "--report" && i + 1 < argc) report = argv[++i];
+        else if (a == "--bank" && i + 1 < argc) bankPath = argv[++i];
         else if (a == "--quick") quick = true;
     }
     std::printf("Piano-SSM engine tests (models: %s)\n", modelsDir.c_str());
@@ -487,6 +552,7 @@ int main(int argc, char** argv) {
     testCpu();
     testMidi();
     const auto files = listFiles(modelsDir, ".ssmw");
+    testModelBank(bankPath, files);
     if (files.empty()) {
         record("models.found", false, "no .ssmw files in " + modelsDir);
     } else {
