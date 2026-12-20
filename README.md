@@ -50,17 +50,18 @@ cmake --build build --parallel
 
 ## Quick start (Windows)
 
-See `INSTALL_WINDOWS.md` and the supplied `BUILD.bat`.
+For the ready-to-run Standalone and VST3 package, extract `PianoSSM-Windows-x64.zip` and follow the steps in [INSTALL_WINDOWS.md](INSTALL_WINDOWS.md). The Standalone executable expects `PianoSSM_Bank.pssmb` beside it. The VST3 bundle carries the same bank under `Contents/Resources`; load it from the editor's **Load Model Bank** button.
 
-Or use GitHub Actions (see `.github/workflows/build.yml`).
+To build from source, see [INSTALL_WINDOWS.md](INSTALL_WINDOWS.md) and run `BUILD.bat`. The Windows CI pipeline (see `.github/workflows/build.yml`) builds and tests both product formats.
 
 ## Project layout
 
 ```
-src/core/          Core engine sources (headers are public API; includes ModelBank selection API)
-tests/             Self-contained test suite (no external deps)
-tools/             Model conversion & verification scripts
-.github/workflows/ CI (Windows + MSVC + model conversion + golden tests)
+src/core/          Core engine sources and model-bank API
+src/plugin/        Shared JUCE AudioProcessor and editor for Standalone/VST3
+tests/             Engine, model-bank, MIDI and realtime validation
+tools/             Model conversion, bank packaging and reference generation
+.github/workflows/ Windows/MSVC builds, model conversion, tests and release packaging
 ```
 
 ## Licence

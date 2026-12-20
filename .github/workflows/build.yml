@@ -133,6 +133,7 @@ jobs:
           Copy-Item NOTICE.md build/release/NOTICE.md -Force
           Copy-Item NOTICE.md build/release/Standalone/NOTICE.md -Force
           Copy-Item README.md build/release/README.md -Force
+          Copy-Item INSTALL_WINDOWS.md build/release/INSTALL_WINDOWS.md -Force
           $stagedVst3 = Join-Path "build/release/VST3" "Piano-SSM.vst3"
           $resources = Join-Path $stagedVst3 "Contents/Resources"
           New-Item -ItemType Directory -Force $resources | Out-Null

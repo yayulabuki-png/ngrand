@@ -1,41 +1,78 @@
-# Windows development environment & build guide
+# Windows installation and development guide
 
-This document describes how to obtain a working development environment on a clean Windows 10/11 machine and how to compile the Piano-SSM engine with the supplied batch files.
+This guide covers both the ready-to-run Windows package and building the project from source.
 
-## 1. Required tools
+## 1. Ready-to-run Windows package
 
-| Tool                    | Purpose                          | Installation                                      |
-|-------------------------|----------------------------------|---------------------------------------------------|
-| Visual Studio 2022      | MSVC compiler, Windows SDK       | Community edition is sufficient                   |
-| CMake >= 3.22
-- Git (JUCE is fetched by CMake during configuration when plugin targets are enabled)           | Build system                     | Official installer or winget install Kitware.CMake |
-| Git                     | Source control / upstream fetch  | winget install Git.Git                            |
-| Python 3.10+            | Model conversion only            | winget install Python.Python.3.12                 |
-| NumPy                   | Model conversion only            | pip install numpy                                 |
+Download `PianoSSM-Windows-x64.zip` from the CI artifact or release package and extract it to a writable folder.
 
-### Visual Studio 2022 workload
+### Standalone application
 
-When installing (or modifying) Visual Studio, select at least:
+1. Open the `Standalone` folder.
+2. Keep `Piano-SSM.exe` and `PianoSSM_Bank.pssmb` in the same folder.
+3. Run `Piano-SSM.exe`.
+4. Select an audio device and output in the JUCE audio setup dialog if prompted.
+5. The editor should report that the model is ready. If it does not, click **Load Model Bank** and choose the adjacent `PianoSSM_Bank.pssmb`.
+6. Play the on-screen keys to verify audio, or connect a MIDI keyboard.
 
-- Desktop development with C++
-- Individual components:
-  - MSVC v143 - VS 2022 C++ x64/x86 build tools
-  - Windows 10/11 SDK (any recent version)
-  - C++ CMake tools for Windows (optional but convenient)
+### VST3 plug-in
 
-You do not need the full Visual Studio IDE if you already have the Build Tools; the "Build Tools for Visual Studio 2022" package is enough.
+1. Copy the entire `VST3\Piano-SSM.vst3` folder from the ZIP to:
+   `C:\Program Files\Common Files\VST3\Piano-SSM.vst3`
+2. Restart or rescan plug-ins in the DAW.
+3. Insert **Piano-SSM** as an instrument on an instrument/MIDI track.
+4. In the plug-in editor, click **Load Model Bank** and select:
+   `Piano-SSM.vst3\Contents\Resources\PianoSSM_Bank.pssmb`
+5. Choose the model size, engine rate and year head, then click **Apply Selection**.
+6. Route the MIDI track to the instrument and make sure the DAW track is record-armed or monitoring MIDI input.
 
-## 2. One-time environment check
+The plug-in editor also includes a small on-screen keyboard, which is useful for checking the instrument before configuring an external MIDI controller.
 
-Open a normal (non-admin) Developer Command Prompt or PowerShell and run:
+## 2. Model choices
+
+The bank contains nine converted models:
+
+- Model capacity: S, L or XL.
+- Engine sample rate: 16 kHz, 24 kHz or 44.1 kHz.
+- Year head: 2004, 2006, 2008, 2009, 2011, 2013, 2014, 2015, 2017 or 2018.
+
+The selected engine output is resampled to the host/device rate. AVX2/FMA3 is selected when supported by the CPU and operating system; otherwise the engine uses the scalar kernel.
+
+## 3. Required tools for building from source
+
+| Tool | Purpose | Installation |
+|---|---|---|
+| Visual Studio 2022 or Build Tools | MSVC x64 compiler and Windows SDK | Install the **Desktop development with C++** workload |
+| CMake 3.22 or newer | Configure the project | Official installer or `winget install Kitware.CMake` |
+| Git | Fetch the pinned JUCE source | `winget install Git.Git` |
+| Python 3.10+ | Convert and package model weights | `winget install Python.Python.3.12` |
+| NumPy and SciPy | Weight conversion/reference tools | `python -m pip install "numpy<2" scipy` |
+| CPU PyTorch + torchaudio | Generate the original-model golden references | See the pinned CI install command in `.github/workflows/build.yml` |
+
+JUCE 9.0.7 is fetched by CMake during configuration. The source build therefore needs network access to GitHub the first time it configures.
+
+### Visual Studio components
+
+Select at least:
+
+- Desktop development with C++.
+- MSVC v143 - VS 2022 C++ x64/x86 build tools.
+- A recent Windows 10/11 SDK.
+- C++ CMake tools for Windows (optional).
+
+The standalone Build Tools package is sufficient; the full Visual Studio IDE is not required.
+
+## 4. One-time environment check
+
+Open an x64 Native Tools Command Prompt or a regular terminal where MSVC is available, then run:
 
 ```cmd
 CHECK_ENV.bat
 ```
 
-It reports whether cl.exe, cmake, git and Python are visible on PATH.
+## 5. Obtain and convert the model weights
 
-## 3. Obtaining the upstream weights (once)
+From the repository root:
 
 ```cmd
 git clone https://github.com/domdal/piano-ssm upstream\piano-ssm
@@ -43,79 +80,64 @@ python tools\convert_models.py --pretrained upstream\piano-ssm\pretrained_models
 python tools\pack_model_bank.py --models build\models --out build\PianoSSM_Bank.pssmb --manifest build\model_bank_manifest.json
 ```
 
-(The conversion and single-file model-bank packaging steps are also performed automatically by the GitHub Actions workflow. The Standalone executable and VST3 targets are built by the same JUCE project.)
+The original pretrained weights are distributed under CC BY-NC-SA 4.0. Read `NOTICE.md` before redistributing or using the package.
 
-## 4. Building
+## 6. Build
 
-Double-click or run from a Developer Command Prompt:
+Run:
 
 ```cmd
 BUILD.bat
 ```
 
-The script:
+The script configures the VS 2022 x64 generator and builds the core tests, Standalone application and VST3 plug-in in Release mode. JUCE 9.0.7 is fetched automatically.
 
-1. Verifies that a usable MSVC environment is present (or launches one via vcvars64.bat).
-2. Configures the project with CMake (Visual Studio 17 2022, x64).
-3. Builds the Release configuration in parallel.
-4. Prints the location of the resulting pssm_tests.exe and pssm_core.lib.
+Expected products are under:
 
-Debug build:
+```text
+build\PianoSSMPlugin_artefacts\Release\Standalone\Piano-SSM.exe
+build\PianoSSMPlugin_artefacts\Release\VST3\Piano-SSM.vst3
+build\Release\pssm_tests.exe
+```
+
+To build Debug:
 
 ```cmd
 BUILD.bat debug
 ```
 
-## 5. Running the tests
+## 7. Run the engine tests
 
 ```cmd
 RUN.bat
 ```
 
-or manually:
+Or run the test executable directly:
 
 ```cmd
 build\Release\pssm_tests.exe --models build\models --bank build\PianoSSM_Bank.pssmb
 ```
 
-## 6. Cleaning
+## 8. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Standalone opens but is silent | Confirm an output device is selected; check the model-ready status; load the bank; test with the on-screen keyboard |
+| VST3 is missing from the DAW | Confirm the complete `.vst3` folder is under the DAW's scanned VST3 path, then rescan/restart the DAW |
+| VST3 loads but is silent | Load the bank in the plug-in editor, route MIDI to the instrument track and check the DAW output routing |
+| No MIDI response | Verify the DAW track is monitoring/armed and the MIDI input is enabled |
+| `cl.exe` not found | Use the x64 Native Tools Command Prompt or install the VS 2022 C++ workload |
+| CMake cannot find JUCE | Check internet access to GitHub and rerun `BUILD.bat` |
+| Tests report no `.ssmw` files | Run the conversion commands in section 5 |
+
+## 9. Clean build files
 
 ```cmd
 CLEAN.bat
 ```
 
-Removes the build directory only; source files and converted models are left untouched.
+This deletes the local `build` directory only.
 
-## 7. Common problems
+## 10. Licensing
 
-| Symptom                                      | Remedy                                                                 |
-|----------------------------------------------|------------------------------------------------------------------------|
-| cl.exe not found                             | Run from "x64 Native Tools Command Prompt for VS 2022" or let BUILD.bat call vcvars64.bat |
-| CMake cannot find a generator                | Install the "C++ CMake tools" component or pass `-G "Ninja"` after installing Ninja |
-| Link errors about AVX                        | Make sure only ssm_kernel_avx2.cpp is compiled with /arch:AVX2 (the CMakeLists already does this) |
-| Tests report "no .ssmw files"                | Run the model conversion step shown in section 3                       |
-| Timing test fails with high max latency      | Normal on a busy desktop / VM; the average load is still well under 50 % |
-
-## 8. Using the library in another project
-
-After a successful build the static library lives at:
-
-```
-build\Release\pssm_core.lib
-```
-
-Headers are under src\core\. Add the include path and link against the library. The public API surface is:
-
-- pssm::ModelBank (enumerate/select S, L, XL and engine sample rate)
-- pssm::Model
-- pssm::SsmNet
-- pssm::MidiState
-- pssm::Synth
-- pssm::cpuFeatures()
-
-
-## 9. User model selection
-
-Both the Standalone application and VST3 plug-in use the same editor. Select **Load Model Bank** once and choose `PianoSSM_Bank.pssmb`. Then choose the model size (S/L/XL), engine rate (16/24/44.1 kHz), and year head, and press **Apply Selection**. The Standalone build searches beside its executable for the model bank; VST3 users can use the file browser and the selected path is saved in plug-in state.
-
-The on-screen keyboard can audition notes without an external MIDI keyboard. Incoming host MIDI is also supported. The selected engine-rate audio is resampled to the active host/device sample rate.
+The bundled Piano-SSM pretrained weights are CC BY-NC-SA 4.0: attribution, non-commercial use and share-alike obligations apply. The repository's own source-code licence has not yet been selected. JUCE 9.0.7 is subject to its commercial licence or AGPLv3 terms. See `NOTICE.md` and the JUCE licence page before distributing products.
