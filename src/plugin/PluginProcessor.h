@@ -62,6 +62,7 @@ public:
     float getOutputPeak() const noexcept { return outputPeak_.load(std::memory_order_relaxed); }
     float getRealtimeLoadPercent() const noexcept { return realtimeLoadPercent_.load(std::memory_order_relaxed); }
     uint64_t getRealtimeLateCount() const noexcept { return realtimeLateCount_.load(std::memory_order_relaxed); }
+    uint64_t getResamplerResetCount() const noexcept { return resamplerResetCount_.load(std::memory_order_relaxed); }
     int getHostSampleRate() const noexcept { return hostSampleRateDisplay_.load(std::memory_order_relaxed); }
 
 private:
@@ -111,6 +112,7 @@ private:
     std::atomic<float> outputPeak_{0.0f};
     std::atomic<float> realtimeLoadPercent_{0.0f};
     std::atomic<uint64_t> realtimeLateCount_{0};
+    std::atomic<uint64_t> resamplerResetCount_{0};
 
     // Audio-thread-only state. Gain follows the UI target with a 10 ms exponential ramp.
     float currentGain_ = 1.0f;

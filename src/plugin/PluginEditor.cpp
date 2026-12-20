@@ -361,6 +361,7 @@ void PianoSSMEditor::refreshLcd() {
     const auto peakText = juce::String(peakDb, 1);
     const auto loadText = juce::String(processor_.getRealtimeLoadPercent(), 1);
     const auto late = processor_.getRealtimeLateCount();
+    const auto resamplerResets = processor_.getResamplerResetCount();
     const auto dropped = processor_.getDroppedMidiEventCount();
 
     lcd_.setLines("PSSM " + juce::String(ready ? "READY" : "NO BANK") +
@@ -368,5 +369,6 @@ void PianoSSMEditor::refreshLcd() {
                   midiLine,
                   "PEAK " + peakText + "dB  RT " + loadText + "%",
                   "LATE " + juce::String(static_cast<int64_t>(late)) +
+                      "  RS " + juce::String(static_cast<int64_t>(resamplerResets)) +
                       "  DROP " + juce::String(static_cast<int64_t>(dropped)));
 }

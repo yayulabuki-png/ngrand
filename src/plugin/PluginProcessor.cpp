@@ -203,15 +203,23 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         // iteration is sample-sorted, and host offsets map monotonically to engine offsets,
         // so the merged event array is already sorted without a realtime allocation.
         slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
-        const int consumed = slot.resampler.process(ratio, sourceScratch_.data(),
-                                                    output + blockStart, blockSamples);
-        if (consumed != sourceSamples) {
-            // Keep the resampler and the source phase aligned if a host supplies an unusual
-            // block/rate combination that differs by a floating-point rounding unit.
-            slot.resampler.reset();
-            slot.resamplePosition = 1.0;
-        } else {
+        if (ratio == 1.0 && sourceSamples == blockSamples) {
+            // Matched rates need no interpolation. Bypassing the resampler preserves the
+            // model samples exactly and removes an unnecessary stateful filter from this path.
+            std::copy_n(sourceScratch_.data(), blockSamples, output + blockStart);
             slot.resamplePosition = position;
+        } else {
+            const int consumed = slot.resampler.process(ratio, sourceScratch_.data(),
+                                                        output + blockStart, blockSamples);
+            if (consumed != sourceSamples) {
+                // A phase mismatch here can create a discontinuity at the next block.
+                // Count it so it is visible in the diagnostic LCD instead of hiding it.
+                resamplerResetCount_.fetch_add(1, std::memory_order_relaxed);
+                slot.resampler.reset();
+                slot.resamplePosition = 1.0;
+            } else {
+                slot.resamplePosition = position;
+            }
         }
         blockStart += blockSamples;
     }
