@@ -7,7 +7,8 @@ This document describes how to obtain a working development environment on a cle
 | Tool                    | Purpose                          | Installation                                      |
 |-------------------------|----------------------------------|---------------------------------------------------|
 | Visual Studio 2022      | MSVC compiler, Windows SDK       | Community edition is sufficient                   |
-| CMake >= 3.20           | Build system                     | Official installer or winget install Kitware.CMake |
+| CMake >= 3.22
+- Git (JUCE is fetched by CMake during configuration when plugin targets are enabled)           | Build system                     | Official installer or winget install Kitware.CMake |
 | Git                     | Source control / upstream fetch  | winget install Git.Git                            |
 | Python 3.10+            | Model conversion only            | winget install Python.Python.3.12                 |
 | NumPy                   | Model conversion only            | pip install numpy                                 |
@@ -42,7 +43,7 @@ python tools\convert_models.py --pretrained upstream\piano-ssm\pretrained_models
 python tools\pack_model_bank.py --models build\models --out build\PianoSSM_Bank.pssmb --manifest build\model_bank_manifest.json
 ```
 
-(The conversion and single-file model-bank packaging steps are also performed automatically by the GitHub Actions workflow.)
+(The conversion and single-file model-bank packaging steps are also performed automatically by the GitHub Actions workflow. The Standalone executable and VST3 targets are built by the same JUCE project.)
 
 ## 4. Building
 
@@ -111,3 +112,10 @@ Headers are under src\core\. Add the include path and link against the library. 
 - pssm::MidiState
 - pssm::Synth
 - pssm::cpuFeatures()
+
+
+## 9. User model selection
+
+Both the Standalone application and VST3 plug-in use the same editor. Select **Load Model Bank** once and choose `PianoSSM_Bank.pssmb`. Then choose the model size (S/L/XL), engine rate (16/24/44.1 kHz), and year head, and press **Apply Selection**. The Standalone build searches beside its executable for the model bank; VST3 users can use the file browser and the selected path is saved in plug-in state.
+
+The on-screen keyboard can audition notes without an external MIDI keyboard. Incoming host MIDI is also supported. The selected engine-rate audio is resampled to the active host/device sample rate.

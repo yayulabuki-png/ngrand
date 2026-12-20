@@ -74,8 +74,8 @@ jobs:
         with:
           arch: x64
 
-      - name: Configure (CMake, VS 2022, x64)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Configure (CMake, VS 2022, x64, JUCE VST3 + Standalone)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DPSSM_BUILD_JUCE_HOSTS=ON
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel
@@ -118,6 +118,23 @@ jobs:
         run: |
           build\Release\pssm_tests.exe --models build/models --golden build/golden --bank build/PianoSSM_Bank.pssmb --report build/test_results.json
 
+      - name: Stage Windows products
+        shell: pwsh
+        run: |
+          $standalone = Get-ChildItem -Path build -Recurse -File -Filter "Piano-SSM.exe" | Select-Object -First 1
+          $vst3 = Get-ChildItem -Path build -Recurse -Directory -Filter "Piano-SSM.vst3" | Select-Object -First 1
+          if ($null -eq $standalone) { throw "Standalone Piano-SSM.exe was not produced" }
+          if ($null -eq $vst3) { throw "VST3 Piano-SSM.vst3 bundle was not produced" }
+          New-Item -ItemType Directory -Force build/release/Standalone | Out-Null
+          New-Item -ItemType Directory -Force build/release/VST3 | Out-Null
+          Copy-Item $standalone.FullName build/release/Standalone/Piano-SSM.exe -Force
+          Copy-Item $vst3.FullName build/release/VST3/Piano-SSM.vst3 -Recurse -Force
+          Copy-Item build/PianoSSM_Bank.pssmb build/release/Standalone/PianoSSM_Bank.pssmb -Force
+          $resources = Join-Path $vst3.FullName "Contents/Resources"
+          New-Item -ItemType Directory -Force $resources | Out-Null
+          Copy-Item build/PianoSSM_Bank.pssmb (Join-Path $resources "PianoSSM_Bank.pssmb") -Force
+          Compress-Archive -Path build/release/* -DestinationPath build/PianoSSM-Windows-x64.zip -Force
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -131,6 +148,8 @@ jobs:
             build/models/model_inventory.json
             build/PianoSSM_Bank.pssmb
             build/model_bank_manifest.json
+            build/release/**
+            build/PianoSSM-Windows-x64.zip
             build/golden/golden_summary.json
             weights_sha256.txt
           if-no-files-found: warn

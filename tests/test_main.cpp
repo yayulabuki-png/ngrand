@@ -435,6 +435,32 @@ static void testTiming(const Model& m, Kernel kind) {
     record(std::string("audio.timing ") + kernelName(kind) + " " + m.name, allOk, d);
 }
 
+static void testSynthEventOffsets(const Model& model, Kernel kind) {
+    Synth oneBlock, splitBlocks;
+    const bool prepared = oneBlock.prepare(&model, kind) && splitBlocks.prepare(&model, kind);
+    if (!prepared) {
+        record("midi.sample_offsets", false, "synth prepare failed");
+        return;
+    }
+
+    constexpr int total = 256;
+    constexpr int eventAt = 37;
+    std::vector<float> a(total), b(total);
+    const MidiEvent event{eventAt, 0x90, 60, 100};
+    oneBlock.process(a.data(), total, &event, 1);
+
+    splitBlocks.process(b.data(), eventAt, nullptr, 0);
+    const MidiEvent splitEvent{0, 0x90, 60, 100};
+    splitBlocks.process(b.data() + eventAt, total - eventAt, &splitEvent, 1);
+
+    bool identical = true;
+    for (int i = 0; i < total; ++i)
+        identical &= a[static_cast<size_t>(i)] == b[static_cast<size_t>(i)];
+    record("midi.sample_offsets", identical,
+           identical ? "event at sample 37 matches a host block split at sample 37 bit-for-bit"
+                     : "sample-offset scheduling differs from an equivalent split-block render");
+}
+
 static void testDenormals(const Model& m, Kernel kind) {
     Synth s;
     s.prepare(&m, kind);
@@ -567,6 +593,7 @@ int main(int argc, char** argv) {
             testPhaseContinuity(xl, best);
             testRealtimeSafety(xl, best);
             testNotSilent(xl, best);
+            testSynthEventOffsets(xl, best);
             testDenormals(xl, best);
             testTiming(xl, best);
             if (!quick) testPhaseContinuity(xl, Kernel::Scalar);

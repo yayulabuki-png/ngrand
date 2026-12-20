@@ -1,0 +1,335 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+#include "cpu_features.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <utility>
+
+namespace {
+constexpr int kMaxSourceRatio = 8;
+constexpr int kMidiDataBytes = 3;
+}
+
+PianoSSMProcessor::PianoSSMProcessor()
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+    for (auto& note : virtualNotes_) note.store(0, std::memory_order_relaxed);
+    tryLoadDefaultBank();
+}
+
+const juce::String PianoSSMProcessor::getName() const {
+    return JucePlugin_Name;
+}
+
+void PianoSSMProcessor::prepareToPlay(double sampleRate, int samplesPerBlockExpected) {
+    hostSampleRate_ = sampleRate > 1.0 ? sampleRate : 44100.0;
+    maxBlockSize_ = juce::jlimit(64, kMaxHostBlock, juce::jmax(64, samplesPerBlockExpected));
+    sourceScratch_.resize(static_cast<size_t>(maxBlockSize_) * kMaxSourceRatio + 64);
+
+    const int active = activeSlot_.load(std::memory_order_acquire);
+    if (active >= 0) {
+        slots_[static_cast<size_t>(active)].resampler.reset();
+        slots_[static_cast<size_t>(active)].resamplePosition = 1.0;
+    }
+}
+
+void PianoSSMProcessor::releaseResources() {
+    // Runtime model memory is retained so restarting the audio device does not reload weights.
+}
+
+bool PianoSSMProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    const auto output = layouts.getMainOutputChannelSet();
+    return output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo();
+}
+
+int PianoSSMProcessor::acquireActiveSlot() noexcept {
+    for (;;) {
+        const int index = activeSlot_.load(std::memory_order_acquire);
+        if (index < 0) return -1;
+        auto& slot = slots_[static_cast<size_t>(index)];
+        slot.readers.fetch_add(1, std::memory_order_acquire);
+        if (activeSlot_.load(std::memory_order_acquire) == index) return index;
+        slot.readers.fetch_sub(1, std::memory_order_release);
+    }
+}
+
+void PianoSSMProcessor::releaseActiveSlot(int index) noexcept {
+    if (index >= 0)
+        slots_[static_cast<size_t>(index)].readers.fetch_sub(1, std::memory_order_release);
+}
+
+void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
+    juce::ScopedNoDenormals noDenormals;
+    const int totalSamples = buffer.getNumSamples();
+    const int channels = buffer.getNumChannels();
+    if (channels == 0 || totalSamples == 0) {
+        midiMessages.clear();
+        return;
+    }
+
+    // This is an instrument: ignore any host input and always overwrite every output channel.
+    for (int ch = 0; ch < channels; ++ch)
+        buffer.clear(ch, 0, totalSamples);
+
+    const int slotIndex = acquireActiveSlot();
+    if (slotIndex < 0) {
+        midiMessages.clear();
+        return;
+    }
+
+    auto& slot = slots_[static_cast<size_t>(slotIndex)];
+    if (lastAudioSlot_ != slotIndex) {
+        std::fill_n(previousVirtualNotes_, 128, uint8_t(0));
+        lastAudioSlot_ = slotIndex;
+    }
+
+    const double ratio = static_cast<double>(slot.model.sampleRate) / hostSampleRate_;
+    if (!std::isfinite(ratio) || ratio <= 0.0 || ratio > static_cast<double>(kMaxSourceRatio)) {
+        releaseActiveSlot(slotIndex);
+        midiMessages.clear();
+        return;
+    }
+
+    auto* output = buffer.getWritePointer(0);
+    int blockStart = 0;
+
+    while (blockStart < totalSamples) {
+        const int blockSamples = juce::jmin(maxBlockSize_, totalSamples - blockStart);
+        double position = slot.resamplePosition;
+        int sourceSamples = 0;
+
+        // Mirror JUCE's streaming interpolator input-consumption schedule. This lets us
+        // translate host MIDI offsets into engine-rate offsets without allocating or
+        // generating samples beyond the current host block.
+        for (int i = 0; i < blockSamples; ++i) {
+            // An event at this host sample must be applied before the next engine-rate
+            // sample is consumed by the interpolator.
+            hostToSource_[static_cast<size_t>(i)] = sourceSamples;
+            while (position >= 1.0) {
+                position -= 1.0;
+                ++sourceSamples;
+            }
+            position += ratio;
+        }
+
+        int eventCount = 0;
+        auto addEvent = [&](int sourceOffset, uint8_t status, uint8_t data1, uint8_t data2) {
+            if (eventCount >= kMaxMidiEvents) return;
+            eventScratch_[static_cast<size_t>(eventCount++)] = {sourceOffset, status, data1, data2};
+        };
+
+        // On-screen keyboard transitions are emitted at the start of the current block.
+        if (blockStart == 0) {
+            const int sourceOffset = hostToSource_[0];
+            for (int note = 0; note < 128; ++note) {
+                const uint8_t velocity = virtualNotes_[static_cast<size_t>(note)].load(std::memory_order_relaxed);
+                const uint8_t previous = previousVirtualNotes_[note];
+                if (velocity == previous) continue;
+                if (previous != 0) addEvent(sourceOffset, 0x80, static_cast<uint8_t>(note), 0);
+                if (velocity != 0) addEvent(sourceOffset, 0x90, static_cast<uint8_t>(note), velocity);
+                previousVirtualNotes_[note] = velocity;
+            }
+        }
+
+        for (const auto metadata : midiMessages) {
+            const int hostOffset = metadata.samplePosition;
+            if (hostOffset < blockStart || hostOffset >= blockStart + blockSamples) continue;
+            const auto& message = metadata.getMessage();
+            const auto* raw = message.getRawData();
+            const int rawBytes = message.getRawDataSize();
+            if (raw == nullptr || rawBytes <= 0 || (raw[0] & 0x80u) == 0) continue;
+            const uint8_t status = raw[0];
+            const uint8_t data1 = rawBytes > 1 ? raw[1] : 0;
+            const uint8_t data2 = rawBytes > 2 ? raw[2] : 0;
+            const int localOffset = hostOffset - blockStart;
+            addEvent(hostToSource_[static_cast<size_t>(localOffset)], status, data1, data2);
+        }
+
+        // The on-screen events are appended first at block offset zero. JUCE's MidiBuffer
+        // iteration is sample-sorted, and host offsets map monotonically to engine offsets,
+        // so the merged event array is already sorted without a realtime allocation.
+        slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
+        const int consumed = slot.resampler.process(ratio, sourceScratch_.data(),
+                                                    output + blockStart, blockSamples);
+        if (consumed != sourceSamples) {
+            // Keep the resampler and the source phase aligned if a host supplies an unusual
+            // block/rate combination that differs by a floating-point rounding unit.
+            slot.resampler.reset();
+            slot.resamplePosition = 1.0;
+        } else {
+            slot.resamplePosition = position;
+        }
+        blockStart += blockSamples;
+    }
+
+    for (int ch = 1; ch < channels; ++ch)
+        buffer.copyFrom(ch, 0, buffer, 0, 0, totalSamples);
+
+    midiMessages.clear();
+    releaseActiveSlot(slotIndex);
+}
+
+void PianoSSMProcessor::tryLoadDefaultBank() {
+    const auto executable = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
+    const auto appData = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                             .getChildFile("PianoSSM").getChildFile("PianoSSM_Bank.pssmb");
+    const juce::File besideExecutable = executable.getParentDirectory().getChildFile("PianoSSM_Bank.pssmb");
+    if (besideExecutable.existsAsFile()) {
+        juce::String ignored;
+        loadModelBank(besideExecutable, ignored);
+    } else if (appData.existsAsFile()) {
+        juce::String ignored;
+        loadModelBank(appData, ignored);
+    }
+}
+
+bool PianoSSMProcessor::loadModelBank(const juce::File& file, juce::String& error) {
+    if (!file.existsAsFile() || file.getFileExtension().compareIgnoreCase(".pssmb") != 0) {
+        error = "Choose a valid PianoSSM_Bank.pssmb file.";
+        return false;
+    }
+
+    pssm::ModelBank nextBank;
+    std::string loadError;
+    if (!nextBank.open(file.getFullPathName().toStdString(), loadError)) {
+        error = loadError;
+        return false;
+    }
+
+    bank_ = std::move(nextBank);
+    {
+        const juce::ScopedLock lock(stateLock_);
+        bankFile_ = file;
+    }
+
+    auto size = getSelectedSize();
+    auto rate = getSelectedSampleRate();
+    auto year = getSelectedYear();
+    if (bank_.find(size, rate) < 0) {
+        size = pssm::ModelSize::L;
+        rate = 44100;
+        year = 2018;
+    }
+    if (bank_.find(size, rate) < 0 && bank_.count() > 0) {
+        const auto* first = bank_.choice(0);
+        size = first->size;
+        rate = first->sampleRate;
+        year = first->years[0];
+    }
+    return selectModel(size, rate, year, error);
+}
+
+bool PianoSSMProcessor::selectModel(pssm::ModelSize size, int sampleRate, uint32_t year, juce::String& error) {
+    const int bankIndex = bank_.find(size, sampleRate);
+    if (bankIndex < 0) {
+        error = "The selected model is not present in the loaded model bank.";
+        return false;
+    }
+    const auto* choice = bank_.choice(static_cast<size_t>(bankIndex));
+    if (choice == nullptr) {
+        error = "The selected model index is invalid.";
+        return false;
+    }
+    const int head = choice->headIndexForYear(year);
+    if (head < 0) {
+        error = "The selected year head is not present in this model.";
+        return false;
+    }
+
+    const int active = activeSlot_.load(std::memory_order_acquire);
+    int target = -1;
+    for (int i = 0; i < kRuntimeSlots; ++i) {
+        if (i == active) continue;
+        if (slots_[static_cast<size_t>(i)].readers.load(std::memory_order_acquire) == 0) {
+            target = i;
+            break;
+        }
+    }
+    if (target < 0) {
+        error = "The audio engine is switching models. Please apply the selection again.";
+        return false;
+    }
+
+    auto& slot = slots_[static_cast<size_t>(target)];
+    std::string modelError;
+    if (!bank_.load(static_cast<size_t>(bankIndex), slot.model, modelError)) {
+        error = modelError;
+        return false;
+    }
+    const auto kernel = pssm::cpuFeatures().usable() ? pssm::Kernel::AVX2FMA3 : pssm::Kernel::Scalar;
+    if (!slot.synth.prepare(&slot.model, kernel)) {
+        error = "Failed to initialise the selected SSM model.";
+        return false;
+    }
+    slot.synth.setHead(head);
+    slot.resampler.reset();
+    slot.resamplePosition = 1.0;
+
+    activeSlot_.store(target, std::memory_order_release);
+    selectedSize_.store(static_cast<int>(size), std::memory_order_relaxed);
+    selectedSampleRate_.store(sampleRate, std::memory_order_relaxed);
+    selectedYear_.store(year, std::memory_order_relaxed);
+    error.clear();
+    return true;
+}
+
+std::vector<pssm::ModelChoice> PianoSSMProcessor::getModelChoices() const {
+    std::vector<pssm::ModelChoice> choices;
+    choices.reserve(bank_.count());
+    for (size_t i = 0; i < bank_.count(); ++i)
+        if (const auto* choice = bank_.choice(i)) choices.push_back(*choice);
+    return choices;
+}
+
+juce::String PianoSSMProcessor::getBankPath() const {
+    const juce::ScopedLock lock(stateLock_);
+    return bankFile_.getFullPathName();
+}
+
+pssm::ModelSize PianoSSMProcessor::getSelectedSize() const noexcept {
+    const int value = selectedSize_.load(std::memory_order_relaxed);
+    if (value == static_cast<int>(pssm::ModelSize::XL)) return pssm::ModelSize::XL;
+    if (value == static_cast<int>(pssm::ModelSize::S)) return pssm::ModelSize::S;
+    return pssm::ModelSize::L;
+}
+
+void PianoSSMProcessor::setVirtualNote(int note, uint8_t velocity) noexcept {
+    if (note >= 0 && note < 128)
+        virtualNotes_[static_cast<size_t>(note)].store(velocity, std::memory_order_relaxed);
+}
+
+void PianoSSMProcessor::getStateInformation(juce::MemoryBlock& destData) {
+    juce::XmlElement xml("PSSMState");
+    xml.setAttribute("bank", getBankPath());
+    xml.setAttribute("size", selectedSize_.load(std::memory_order_relaxed));
+    xml.setAttribute("sampleRate", selectedSampleRate_.load(std::memory_order_relaxed));
+    xml.setAttribute("year", static_cast<int>(selectedYear_.load(std::memory_order_relaxed)));
+    copyXmlToBinary(xml, destData);
+}
+
+void PianoSSMProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
+    if (xml == nullptr || !xml->hasTagName("PSSMState")) return;
+
+    const juce::File bankFile(xml->getStringAttribute("bank"));
+    const auto sizeValue = xml->getIntAttribute("size", static_cast<int>(pssm::ModelSize::L));
+    const auto size = sizeValue == static_cast<int>(pssm::ModelSize::XL) ? pssm::ModelSize::XL
+                     : (sizeValue == static_cast<int>(pssm::ModelSize::S) ? pssm::ModelSize::S : pssm::ModelSize::L);
+    const int rate = xml->getIntAttribute("sampleRate", 44100);
+    const uint32_t year = static_cast<uint32_t>(xml->getIntAttribute("year", 2018));
+    if (bankFile.existsAsFile()) {
+        juce::String error;
+        if (loadModelBank(bankFile, error))
+            selectModel(size, rate, year, error);
+    }
+}
+
+juce::AudioProcessorEditor* PianoSSMProcessor::createEditor() {
+    return new PianoSSMEditor(*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
+    return new PianoSSMProcessor();
+}

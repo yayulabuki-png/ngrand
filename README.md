@@ -20,7 +20,8 @@ This repository contains the portable, real-time-safe core engine that was desig
 
 ## Requirements
 
-- CMake ≥ 3.20
+- CMake ≥ 3.22
+- JUCE 9.0.7 (fetched automatically when JUCE host builds are enabled)
 - C++17 compiler
   - Windows: Visual Studio 2022 (MSVC) recommended
   - Linux / macOS: GCC ≥ 9 or Clang ≥ 10
@@ -39,11 +40,11 @@ python tools/convert_models.py \
 python tools/pack_model_bank.py --models build/models \
   --out build/PianoSSM_Bank.pssmb --manifest build/model_bank_manifest.json
 
-# 2. Build
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+# 2. Build the core, VST3 and Standalone targets (JUCE 9.0.7 is fetched by CMake)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPSSM_BUILD_JUCE_HOSTS=ON
 cmake --build build --parallel
 
-# 3. Run the test suite
+# 3. Run the engine and model-bank tests
 ./build/pssm_tests --models build/models --bank build/PianoSSM_Bank.pssmb
 ```
 
@@ -80,4 +81,4 @@ python tools/pack_model_bank.py --models build/models \
   --out build/PianoSSM_Bank.pssmb --manifest build/model_bank_manifest.json
 ```
 
-The UI can present the three model sizes (S / L / XL), the three engine sample rates (16 / 24 / 44.1 kHz), and the ten year heads (2004, 2006, 2008, 2009, 2011, 2013, 2014, 2015, 2017, 2018). These are explicit user choices; no models are blended. The current repository is still the DSP/core library and does not yet contain the JUCE Standalone/VST3 graphical host, so the selector API is ready for those host controls but is not itself a rendered GUI.
+The UI can present the three model sizes (S / L / XL), the three engine sample rates (16 / 24 / 44.1 kHz), and the ten year heads (2004, 2006, 2008, 2009, 2011, 2013, 2014, 2015, 2017, 2018). These are explicit user choices; no models are blended. The JUCE VST3 and Standalone formats share the same editor. Users can load the single model-bank file, choose model size, engine rate, and year head, then apply the selection. The editor also includes an on-screen keyboard for MIDI audition. The engine-rate stream is resampled to the host/device rate.
