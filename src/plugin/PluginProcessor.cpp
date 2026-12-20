@@ -21,6 +21,59 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 namespace {
 constexpr int kMaxSourceRatio = 8;
 
+float calibrateOutputGain(pssm::Synth& synth, const pssm::Model& model) {
+    // Static calibration is done when a model is selected, never in processBlock().
+    // Three C notes cover low, middle and upper registers without changing the model's
+    // velocity response or applying any time-varying compression.
+    const int totalSamples = juce::jmax(1, model.sampleRate / 5); // 200 ms per probe
+    const int noteOff = totalSamples * 4 / 5;
+    const int measureStart = juce::jmax(1, model.sampleRate / 50); // ignore first 20 ms
+    const std::array<int, 3> probeNotes{{36, 60, 84}}; // C2, C4, C6
+    std::vector<float> samples(static_cast<size_t>(totalSamples), 0.0f);
+
+    double squareSum = 0.0;
+    uint64_t measuredSamples = 0;
+    float measuredPeak = 0.0f;
+
+    for (const int note : probeNotes) {
+        synth.reset();
+        const pssm::MidiEvent events[] = {
+            {0, 0x90, static_cast<uint8_t>(note), 100},
+            {noteOff, 0x80, static_cast<uint8_t>(note), 0}
+        };
+        synth.process(samples.data(), totalSamples, events, 2);
+
+        for (int i = measureStart; i < noteOff; ++i) {
+            const float value = samples[static_cast<size_t>(i)];
+            if (!std::isfinite(value))
+                continue;
+            squareSum += static_cast<double>(value) * value;
+            measuredPeak = juce::jmax(measuredPeak, std::abs(value));
+            ++measuredSamples;
+        }
+    }
+
+    synth.reset();
+    if (measuredSamples == 0 || !std::isfinite(squareSum) || squareSum <= 1.0e-18)
+        return 1.0f;
+
+    const float measuredRms = static_cast<float>(
+        std::sqrt(squareSum / static_cast<double>(measuredSamples)));
+    if (!std::isfinite(measuredRms) || measuredRms <= 1.0e-6f)
+        return 1.0f;
+
+    constexpr float targetRms = 0.12589254f;   // -18 dBFS across the probe set
+    constexpr float peakCeiling = 0.50118723f; // -6 dBFS single-note calibration ceiling
+    constexpr float minimumGain = 0.25118864f; // -12 dB
+    constexpr float maximumGain = 2.81838293f; // +9 dB
+
+    const float rmsGain = targetRms / measuredRms;
+    const float peakGain = measuredPeak > 1.0e-6f ? peakCeiling / measuredPeak : maximumGain;
+    const float safeMaximum = juce::jlimit(minimumGain, maximumGain, peakGain);
+    const float safeMinimum = juce::jmin(minimumGain, safeMaximum);
+    return juce::jlimit(safeMinimum, safeMaximum, rmsGain);
+}
+
 int calculateResamplerLatencySamples(int sourceRate, double hostRate) noexcept {
     if (sourceRate <= 0 || hostRate <= 0.0 || !std::isfinite(hostRate))
         return 0;
@@ -43,7 +96,7 @@ juce::File getCurrentPluginModuleFile() noexcept {
         const DWORD length = GetModuleFileNameW(module, path.data(),
                                                 static_cast<DWORD>(path.size()));
         if (length > 0 && length < path.size())
-            return juce::File(juce::String::fromWideCharPointer(path.data()));
+            return juce::File(juce::String(path.data()));
     }
 #endif
     return juce::File::getSpecialLocation(juce::File::currentApplicationFile);
@@ -115,7 +168,7 @@ bool PianoSSMProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 }
 
 void PianoSSMProcessor::setMasterGain(float linearGain) noexcept {
-    masterGain_.store(juce::jlimit(0.0f, 1.0f, linearGain), std::memory_order_relaxed);
+    masterGain_.store(juce::jlimit(0.0f, 1.9952623f, linearGain), std::memory_order_relaxed);
 }
 
 int PianoSSMProcessor::acquireActiveSlot() noexcept {
@@ -295,7 +348,8 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     // Smooth master gain in the audio thread to avoid zipper noise, then publish a peak meter.
-    const float targetGain = masterGain_.load(std::memory_order_relaxed);
+    const float targetGain = masterGain_.load(std::memory_order_relaxed) *
+                             slot.outputCalibrationGain;
     float gain = currentGain_;
     float blockPeak = 0.0f;
     for (int i = 0; i < totalSamples; ++i) {
@@ -421,6 +475,8 @@ bool PianoSSMProcessor::selectModel(pssm::ModelSize size, int sampleRate, uint32
     slot.resampler.reset();
     slot.resamplePosition = 1.0;
 
+    slot.outputCalibrationGain = calibrateOutputGain(slot.synth, slot.model);
+    autoGainLinear_.store(slot.outputCalibrationGain, std::memory_order_relaxed);
     activeSlot_.store(target, std::memory_order_release);
     setLatencySamples(calculateResamplerLatencySamples(sampleRate, static_cast<double>(
         hostSampleRateDisplay_.load(std::memory_order_relaxed))));
