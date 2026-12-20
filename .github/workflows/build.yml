@@ -127,6 +127,10 @@ jobs:
         run: |
           build\Release\pssm_host_tests.exe build\PianoSSM_Bank.pssmb build\host_diagnostics
 
+      - name: VST3 bundle scan, instantiation and MIDI render
+        run: |
+          build\\Release\\pssm_vst3_load_test.exe build\\PianoSSMPlugin_artefacts\\Release\\VST3\\Piano-SSM.vst3
+
       - name: Stage Windows products
         shell: pwsh
         run: |
