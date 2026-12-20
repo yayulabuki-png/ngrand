@@ -160,8 +160,10 @@ static void testModels(const std::vector<std::string>& files) {
         std::string err;
         const bool loaded = Model::load(path, m, err);
         if (!loaded) { record("model.load " + path, false, err); continue; }
+        const Kernel modelKernel = simd ? Kernel::AVX2FMA3 : Kernel::Scalar;
+        testIdleOutput(m, modelKernel);
         Synth s;
-        if (!s.prepare(&m, simd ? Kernel::AVX2FMA3 : Kernel::Scalar)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
+        if (!s.prepare(&m, modelKernel)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
         std::vector<MidiEvent> ev = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {0, 0x90, 67, 80}};
         std::vector<float> out(m.sampleRate / 4);
         s.process(out.data(), static_cast<int>(out.size()), ev.data(), static_cast<int>(ev.size()));
@@ -498,6 +500,103 @@ static void testNotSilent(const Model& m, Kernel kind) {
 }
 
 
+
+struct AudioWindowStats {
+    double sum = 0.0;
+    double sumSq = 0.0;
+    double peak = 0.0;
+    double diffSq = 0.0;
+    double previous = 0.0;
+    size_t samples = 0;
+    void add(float value) {
+        const double v = value;
+        sum += v;
+        sumSq += v * v;
+        peak = std::max(peak, std::fabs(v));
+        if (samples > 0) {
+            const double d = v - previous;
+            diffSq += d * d;
+        }
+        previous = v;
+        ++samples;
+    }
+    double mean() const { return samples ? sum / static_cast<double>(samples) : 0.0; }
+    double rms() const { return samples ? std::sqrt(sumSq / static_cast<double>(samples)) : 0.0; }
+    double diffRms() const { return samples > 1 ? std::sqrt(diffSq / static_cast<double>(samples - 1)) : 0.0; }
+};
+
+static void testIdleOutput(const Model& model, Kernel kind) {
+    Synth synth;
+    if (!synth.prepare(&model, kind)) {
+        record("audio.idle_output " + model.name, false, "synth prepare failed");
+        return;
+    }
+
+    // No MIDI events at all: this is the exact state immediately after plug-in startup.
+    constexpr int seconds = 3;
+    const int total = model.sampleRate * seconds;
+    std::vector<float> output(static_cast<size_t>(total));
+    synth.process(output.data(), total, nullptr, 0);
+
+    AudioWindowStats windows[3];
+    const int windowSamples = model.sampleRate;
+    for (int i = 0; i < total; ++i) {
+        const int window = std::min(2, i / windowSamples);
+        windows[window].add(output[static_cast<size_t>(i)]);
+    }
+
+    bool finite = true;
+    for (float value : output) finite &= std::isfinite(value);
+    const bool ok = finite;
+    const std::string detail = fmt(
+        "zero-MIDI idle 0-1s rms=%.9g peak=%.9g mean=%.9g diffRms=%.9g; "
+        "1-2s rms=%.9g peak=%.9g; 2-3s rms=%.9g peak=%.9g finite=%d",
+        windows[0].rms(), windows[0].peak, windows[0].mean(), windows[0].diffRms(),
+        windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak, finite ? 1 : 0);
+    record("audio.idle_output " + model.name, ok, detail);
+    g_json += fmt(
+        "\\"idle_%s\\":{\\"rms_0_1s\\":%.12g,\\"peak_0_1s\\":%.12g,\\"mean_0_1s\\":%.12g,"
+        "\\"diff_rms_0_1s\\":%.12g,\\"rms_1_2s\\":%.12g,\\"peak_1_2s\\":%.12g,"
+        "\\"rms_2_3s\\":%.12g,\\"peak_2_3s\\":%.12g},",
+        model.name.c_str(), windows[0].rms(), windows[0].peak, windows[0].mean(),
+        windows[0].diffRms(), windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak);
+}
+
+static void testReleaseTail(const Model& model, Kernel kind) {
+    Synth synth;
+    if (!synth.prepare(&model, kind)) {
+        record("audio.release_tail", false, "synth prepare failed");
+        return;
+    }
+
+    const int noteSamples = model.sampleRate / 2;
+    const int tailSamples = model.sampleRate * 4;
+    std::vector<float> note(static_cast<size_t>(noteSamples));
+    std::vector<float> tail(static_cast<size_t>(tailSamples));
+    const MidiEvent on{0, 0x90, 60, 100};
+    const MidiEvent off{0, 0x80, 60, 0};
+    synth.process(note.data(), noteSamples, &on, 1);
+    synth.process(tail.data(), tailSamples, &off, 1);
+
+    AudioWindowStats windows[4];
+    for (int i = 0; i < tailSamples; ++i) {
+        const int window = std::min(3, i / model.sampleRate);
+        windows[window].add(tail[static_cast<size_t>(i)]);
+    }
+    bool finite = true;
+    for (float value : tail) finite &= std::isfinite(value);
+    const std::string detail = fmt(
+        "post-note-off RMS: 0-1s=%.8g 1-2s=%.8g 2-3s=%.8g 3-4s=%.8g; "
+        "peaks=%.8g/%.8g/%.8g/%.8g finite=%d",
+        windows[0].rms(), windows[1].rms(), windows[2].rms(), windows[3].rms(),
+        windows[0].peak, windows[1].peak, windows[2].peak, windows[3].peak, finite ? 1 : 0);
+    record("audio.release_tail " + model.name, finite, detail);
+    g_json += fmt(
+        "\\"release_%s\\":{\\"rms_0_1s\\":%.12g,\\"rms_1_2s\\":%.12g,"
+        "\\"rms_2_3s\\":%.12g,\\"rms_3_4s\\":%.12g},",
+        model.name.c_str(), windows[0].rms(), windows[1].rms(), windows[2].rms(), windows[3].rms());
+}
+
 static void testModelBank(const std::string& bankPath, const std::vector<std::string>& files) {
     if (bankPath.empty()) {
         skipped("model_bank.selection", "no --bank path supplied");
@@ -593,6 +692,7 @@ int main(int argc, char** argv) {
             testPhaseContinuity(xl, best);
             testRealtimeSafety(xl, best);
             testNotSilent(xl, best);
+            testReleaseTail(xl, best);
             testSynthEventOffsets(xl, best);
             testDenormals(xl, best);
             testTiming(xl, best);
