@@ -68,7 +68,7 @@ def render_steady_initial_note(model, midi_roll, head, torch):
     This independently reconstructs the initial state used by the production C++
     synth, rather than using the upstream model's default all-zero recurrent state.
     """
-    from src.model.associative_scan import associative_scan, binary_operator
+    from s_edge_pkg.associative_scan import associative_scan, binary_operator
 
     def converted_weights(ssm):
         norm = ssm.norm.detach().cpu().numpy().astype(np.float64)
@@ -109,8 +109,6 @@ def render_steady_initial_note(model, midi_roll, head, torch):
         idle_input = torch.zeros(88, dtype=torch.float32)
         scale = 1.0 / np.sqrt(2.0)
 
-        # The caller replaces this initial input with the sample-rate-expanded MIDI
-        # sequence before entering the per-layer scan.
         for ssm, sequence_layer in modules:
             lam, b, b_bias, c, c_bias = converted_weights(ssm)
 
