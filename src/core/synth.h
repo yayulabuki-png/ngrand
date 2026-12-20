@@ -14,11 +14,11 @@ struct MidiEvent {
 // frameSamples audio samples per frame, integer phase counter that survives buffer boundaries) -> SsmNet.
 class Synth {
 public:
-    bool prepare(const Model* model, Kernel kernel);
+    bool prepare(const Model* model, Kernel kernel, bool initialiseSilentSteadyState = true);
     void reset();
     void resetMidi() { midi_.reset(); }  // reset keys/pedals only; tails keep decaying
 
-    void setHead(int head) { head_ = head < 0 ? 0 : (head >= model_->nHeads ? model_->nHeads - 1 : head); }
+    void setHead(int head);
     int head() const { return head_; }
 
     // Renders numSamples of de-normalised output. Events must be sorted by sampleOffset.
@@ -36,6 +36,8 @@ private:
     SsmNet net_;
     MidiState midi_;
     int head_ = 3;
+    bool initialiseSilentSteadyState_ = true;
+    float idleRawBaseline_ = 0.0f;
     int framePos_ = 0;
     uint64_t frames_ = 0;
     float u_[96] = {};

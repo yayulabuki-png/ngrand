@@ -333,7 +333,7 @@ bool PianoSSMProcessor::selectModel(pssm::ModelSize size, int sampleRate, uint32
         return false;
     }
     const auto kernel = pssm::cpuFeatures().usable() ? pssm::Kernel::AVX2FMA3 : pssm::Kernel::Scalar;
-    if (!slot.synth.prepare(&slot.model, kernel)) {
+    if (!slot.synth.prepare(&slot.model, kernel, true)) {
         error = "Failed to initialise the selected SSM model.";
         return false;
     }

@@ -15,7 +15,9 @@ const char* kernelName(Kernel k);
 class SsmNet {
 public:
     bool init(const Model* model, Kernel kernel);
-    void reset();  // zero all recurrent state
+    void reset();  // zero all recurrent state (reference/training-compatible initial condition)
+    void resetToZeroInputSteadyState();  // initialise to the fixed point for an all-zero MIDI input
+    float zeroInputOutput(int head) const noexcept;
 
     // Latch the 88-channel input for the next frame (zero-order hold over frameSamples audio samples)
     // and precompute the frame-constant projection of layer 0.
@@ -37,6 +39,7 @@ private:
     AlignedArray<float> scrBuRe_, scrBuIm_, Xre_, Xim_, S_;
     AlignedArray<float> H_[kMaxLayers];
     AlignedArray<float> bu0Re_, bu0Im_, u_;
+    alignas(32) float idleFeatures_[24] = {};
 };
 
 }  // namespace pssm

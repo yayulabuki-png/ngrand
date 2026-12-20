@@ -18,9 +18,10 @@ struct DenormalGuard {
 };
 }  // namespace
 
-bool Synth::prepare(const Model* model, Kernel kernel) {
+bool Synth::prepare(const Model* model, Kernel kernel, bool initialiseSilentSteadyState) {
     if (!model) return false;
     model_ = model;
+    initialiseSilentSteadyState_ = initialiseSilentSteadyState;
     if (!net_.init(model, kernel)) return false;
     if (head_ >= model->nHeads) head_ = model->nHeads - 1;
     reset();
@@ -28,10 +29,22 @@ bool Synth::prepare(const Model* model, Kernel kernel) {
 }
 
 void Synth::reset() {
-    net_.reset();
+    if (initialiseSilentSteadyState_) {
+        net_.resetToZeroInputSteadyState();
+        idleRawBaseline_ = net_.zeroInputOutput(head_);
+    } else {
+        net_.reset();
+        idleRawBaseline_ = 0.0f;
+    }
     midi_.reset();
     framePos_ = 0;
     frames_ = 0;
+}
+
+void Synth::setHead(int head) {
+    if (!model_) return;
+    head_ = head < 0 ? 0 : (head >= model_->nHeads ? model_->nHeads - 1 : head);
+    idleRawBaseline_ = initialiseSilentSteadyState_ ? net_.zeroInputOutput(head_) : 0.0f;
 }
 
 void Synth::process(float* out, int numSamples, const MidiEvent* events, int numEvents) {
@@ -74,7 +87,13 @@ void Synth::process(float* out, int numSamples, const MidiEvent* events, int num
 
         if (chunk <= 0) continue;
         net_.run(chunk, head_, raw_);
-        for (int i = 0; i < chunk; ++i) out[pos + i] = raw_[i] * stdv + mean;
+        if (initialiseSilentSteadyState_) {
+            for (int i = 0; i < chunk; ++i)
+                out[pos + i] = (raw_[i] - idleRawBaseline_) * stdv;
+        } else {
+            for (int i = 0; i < chunk; ++i)
+                out[pos + i] = raw_[i] * stdv + mean;
+        }
         framePos_ += chunk;
         if (framePos_ == frame) framePos_ = 0;
         pos += chunk;

@@ -532,7 +532,7 @@ struct AudioWindowStats {
 
 static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir) {
     Synth synth;
-    if (!synth.prepare(&model, kind)) {
+    if (!synth.prepare(&model, kind, false)) {
         record("audio.idle_output " + model.name, false, "synth prepare failed");
         return;
     }
@@ -628,7 +628,11 @@ static void testIdleConvergence(const Model& model, Kernel kind) {
     }
     std::string detail;
     std::string json = "[";
+    double maxWindowRms = 0.0;
+    double maxWindowPeak = 0.0;
     for (int s = 0; s < seconds; ++s) {
+        maxWindowRms = std::max(maxWindowRms, windows[s].rms());
+        maxWindowPeak = std::max(maxWindowPeak, windows[s].peak);
         detail += fmt("%s%ds: rms=%.9g peak=%.9g mean=%.9g",
                       s ? " | " : "", s, windows[s].rms(),
                       windows[s].peak, windows[s].mean());
@@ -637,7 +641,10 @@ static void testIdleConvergence(const Model& model, Kernel kind) {
                     windows[s].peak, windows[s].mean());
     }
     json += "]";
-    record("audio.idle_convergence " + model.name, finite, detail);
+    const bool quiet = maxWindowRms < 1.0e-5 && maxWindowPeak < 1.0e-4;
+    record("audio.idle_convergence " + model.name, finite && quiet,
+           detail + fmt(" | maxRms=%.9g maxPeak=%.9g quiet=%d",
+                        maxWindowRms, maxWindowPeak, quiet ? 1 : 0));
     g_json += fmt("\\"idle_convergence_%s\\":%s,", model.name.c_str(), json.c_str());
 }
 
