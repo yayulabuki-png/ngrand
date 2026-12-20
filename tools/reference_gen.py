@@ -75,9 +75,40 @@ def main():
             f.write(roll.astype("<f4").tobytes())
             f.write(out.astype("<f4").tobytes())
         rms = float(np.sqrt(np.mean(out.astype(np.float64) ** 2)))
+
+        # Generate a 3-second zero-MIDI reference from the original PyTorch model.
+        # Comparing this with C++ idle rendering tells whether startup hiss belongs
+        # to the pretrained model or is introduced by the native conversion/kernel.
+        idle_frames = 3 * midi_rate[sr]
+        idle_roll = np.zeros((1, idle_frames, 88), dtype=np.float32)
+        with torch.no_grad():
+            idle_audio = model({"midi": torch.from_numpy(idle_roll),
+                                "year": torch.tensor([head])})["audio"]
+        idle_audio = idle_audio.squeeze().cpu().numpy().astype(np.float32)
+        expected_idle_samples = idle_frames * copy
+        if idle_audio.shape != (expected_idle_samples,):
+            raise RuntimeError(f"{fn}: unexpected idle output shape {idle_audio.shape}, expected {(expected_idle_samples,)}")
+        with open(os.path.join(out_dir, name + ".idle.golden.bin"), "wb") as f:
+            f.write(struct.pack("<3I", idle_frames, head, copy))
+            f.write(idle_audio.astype("<f4").tobytes())
+
+        idle64 = idle_audio.astype(np.float64)
+        idle_mean = float(np.mean(idle64))
+        idle_centered = idle64 - idle_mean
+        idle_rms = float(np.sqrt(np.mean(idle64 * idle64)))
+        idle_diff_rms = float(np.sqrt(np.mean(np.diff(idle64) ** 2)))
+        idle_power = np.abs(np.fft.rfft(idle_centered)) ** 2
+        idle_power = idle_power[1:] + 1e-300  # exclude DC when estimating spectral flatness
+        idle_flatness = float(np.exp(np.mean(np.log(idle_power))) / np.mean(idle_power))
+
         summary.append({"model": name, "frames": a.frames, "head": head,
-                        "samples": int(out.size), "rms": rms})
-        print(f"{name:42s} samples={out.size} rms={rms:.4f}")
+                        "samples": int(out.size), "rms": rms,
+                        "idle_seconds": 3, "idle_rms": idle_rms,
+                        "idle_mean": idle_mean, "idle_diff_rms": idle_diff_rms,
+                        "idle_spectral_flatness": idle_flatness})
+        print(f"{name:42s} samples={out.size} rms={rms:.4f} "
+              f"idle_rms={idle_rms:.9g} idle_peak={float(np.max(np.abs(idle64))):.9g} "
+              f"idle_flatness={idle_flatness:.6g}")
 
     if len(summary) != 9:
         raise RuntimeError(f"expected 9 Golden Reference files, generated {len(summary)}")
