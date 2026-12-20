@@ -1,6 +1,6 @@
 // Offline integration test for the complete JUCE processor path.
 // It compares host 48 kHz rendering against the same 44.1 kHz model output
-// passed through JUCE's LagrangeInterpolator, with no audio device involved.
+// passed through JUCE's WindowedSincInterpolator, with no audio device involved.
 #include "PluginProcessor.h"
 
 #include <algorithm>
@@ -170,7 +170,7 @@ bool runCase(const juce::File& bankFile,
     }
 
     std::vector<float> expected480(actual480.size(), 0.0f);
-    juce::LagrangeInterpolator referenceResampler;
+    juce::WindowedSincInterpolator referenceResampler;
     const int consumed = referenceResampler.process(
         44100.0 / 48000.0, source441.data(), expected480.data(),
         static_cast<int>(expected480.size()));
