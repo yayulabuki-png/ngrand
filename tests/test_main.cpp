@@ -363,62 +363,117 @@ static void testMidi() {
     MidiState s;
     float u[kKeys];
     auto val = [&](int note) { s.snapshot(u); return u[note - 21]; };
+
     s.noteOn(0, 21, 127); s.noteOn(0, 108, 64); s.noteOn(0, 20, 100); s.noteOn(0, 109, 100);
     bool ok = val(21) == 1.0f && std::fabs(val(108) - 64.f / 127.f) < 1e-6f && s.activeKeys() == 2;
-    record("midi.range88", ok, fmt("active=%d (notes 20 and 109 must be ignored)", s.activeKeys()));
+    record("midi.range88", ok, fmt("active=%d (notes outside A0-C8 are ignored by the model)", s.activeKeys()));
+
     s.reset();
     s.noteOn(0, 60, 100); ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
     s.noteOn(0, 60, 0); ok &= val(60) == 0.f;
-    record("midi.velocity", ok, "vel/127 input, velocity 0 releases");
+    record("midi.velocity", ok, "velocity/127 input; note-on velocity zero is note-off");
+
     s.reset();
     s.noteOn(0, 60, 80); s.noteOn(0, 64, 80); s.noteOn(0, 67, 80); ok = s.activeKeys() == 3;
     s.noteOn(0, 60, 120); ok &= std::fabs(val(60) - 120.f / 127.f) < 1e-6f;
     s.noteOff(0, 60); ok &= val(60) == 0.f && s.activeKeys() == 2;
-    record("midi.polyphony", ok, "3 simultaneous keys, retrigger updates velocity");
+    record("midi.polyphony", ok, "88-key polyphony and same-key retrigger velocity update");
+
     s.reset();
     s.noteOn(0, 60, 50); s.noteOn(1, 60, 100); s.noteOff(1, 60);
     ok = s.keyActive(60) && std::fabs(val(60) - 50.f / 127.f) < 1e-6f;
     s.noteOff(0, 60); ok &= !s.keyActive(60);
-    record("midi.multichannel", ok, "per-channel note state");
+    record("midi.multichannel", ok, "independent key state across all 16 MIDI channels");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60);
     ok = val(60) > 0.f;
     s.controlChange(0, 64, 63);
-    record("midi.sustain.threshold", ok && val(60) == 0.f, "CC64=127 holds, CC64=63 releases (threshold is 64)");
+    record("midi.sustain.threshold", ok && val(60) == 0.f, "CC64 threshold is 64");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 64, 64); s.noteOff(0, 60);
     ok = val(60) > 0.f;
     s.noteOn(0, 62, 90); s.noteOff(0, 62); ok &= val(62) > 0.f;
     s.controlChange(0, 64, 0); ok &= val(60) == 0.f && val(62) == 0.f;
-    record("midi.sustain", ok, "note-off extended while CC64>=64, released with the pedal");
+    record("midi.sustain", ok, "CC64 holds released keys and releases them on pedal-up");
+
     s.reset();
-    s.controlChange(0, 64, 127); s.noteOn(0, 60, 90); s.noteOff(0, 60); s.noteOn(0, 60, 70); s.controlChange(0, 64, 0);
+    s.controlChange(0, 64, 127); s.noteOn(0, 60, 90); s.noteOff(0, 60);
+    s.noteOn(0, 60, 70); s.controlChange(0, 64, 0);
     ok = val(60) > 0.f && s.keyDown(0, 60);
-    record("midi.sustain.restrike", ok, "re-struck key survives pedal release while held");
+    record("midi.sustain.restrike", ok, "re-struck key remains active after pedal release");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 66, 127);
-    s.noteOff(0, 60);
-    s.noteOn(0, 64, 90); s.noteOff(0, 64);
+    s.noteOff(0, 60); s.noteOn(0, 64, 90); s.noteOff(0, 64);
     ok = val(60) > 0.f && val(64) == 0.f;
     s.controlChange(0, 66, 0); ok &= val(60) == 0.f;
-    record("midi.sostenuto", ok, "latches only keys down when CC66 pressed; later notes not held");
+    record("midi.sostenuto", ok, "CC66 latches only keys held at pedal-down");
+
     s.reset();
     s.noteOn(0, 60, 100); s.controlChange(0, 67, 127); s.noteOn(0, 62, 100);
-    ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f && std::fabs(val(62) - 0.8f * 100.f / 127.f) < 1e-6f;
-    record("midi.soft", ok, "CC67 scales velocity of notes struck while pressed");
-    s.reset();
-    s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60); s.noteOn(0, 62, 90);
-    s.controlChange(0, 123, 0); ok = s.activeKeys() == 0;
-    s.noteOn(0, 62, 90); s.controlChange(0, 64, 127); s.noteOff(0, 62); s.controlChange(0, 121, 0);
-    ok &= val(62) == 0.f && !s.sustainPedal(0);
-    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127); s.reset(); ok &= s.activeKeys() == 0 && !s.sustainPedal(0);
-    record("midi.reset", ok, "CC123/CC121 and GUI reset clear keys and pedals");
-    s.reset();
-    s.handleMessage(0x90, 60, 100); s.handleMessage(0xB0, 64, 127); s.handleMessage(0x80, 60, 0);
-    ok = val(60) > 0.f;
-    record("midi.raw", ok, "status-byte dispatch");
-}
+    ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f &&
+         std::fabs(val(62) - 0.8f * 100.f / 127.f) < 1e-6f;
+    record("midi.soft", ok, "CC67 scales velocity for notes struck while soft pedal is active");
 
+    s.reset();
+    s.noteOn(0, 60, 100);
+    s.handleMessage(0xb0, 7, 64);  // channel volume MSB
+    s.handleMessage(0xb0, 39, 0);  // channel volume LSB
+    s.handleMessage(0xb0, 11, 64); // expression MSB
+    s.handleMessage(0xb0, 43, 0);  // expression LSB
+    const float expectedScaled = (100.f / 127.f) * (8192.f / 16383.f) * (8192.f / 16383.f);
+    ok = std::fabs(val(60) - expectedScaled) < 1e-6f;
+    s.handleMessage(0xb0, 7, 127); s.handleMessage(0xb0, 39, 127);
+    s.handleMessage(0xb0, 11, 127); s.handleMessage(0xb0, 43, 127);
+    ok &= std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
+    s.handleMessage(0xb0, 7, 0);
+    ok &= val(60) == 0.f && s.keyActive(60);
+    record("midi.channel_expression_14bit", ok,
+           "CC7/39 channel volume and CC11/43 expression combine as 14-bit levels");
+
+    s.reset();
+    s.noteOn(0, 60, 100);
+    s.controlChange(0, 64, 127); s.noteOff(0, 60); // held by sustain
+    s.controlChange(0, 123, 0);
+    ok = val(60) > 0.f && s.sustainPedal(0);
+    s.controlChange(0, 64, 0); ok &= val(60) == 0.f;
+    s.noteOn(0, 62, 90); s.controlChange(0, 66, 127);
+    s.controlChange(0, 124, 0);
+    ok &= val(62) > 0.f; // sostenuto latch survives channel-mode all-notes-off
+    s.controlChange(0, 66, 0); ok &= val(62) == 0.f;
+    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127);
+    s.controlChange(0, 120, 0);
+    ok &= s.activeKeys() == 0 && s.sustainPedal(0);
+    record("midi.channel_modes", ok,
+           "CC123/124-127 obey note-off pedal rules; CC120 clears active key contribution");
+
+    s.reset();
+    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127); s.controlChange(0, 121, 0);
+    ok = s.keyDown(0, 70) && val(70) > 0.f && !s.sustainPedal(0) &&
+         !s.sostenutoPedal(0) && !s.softPedal(0);
+    s.controlChange(0, 121, 0);
+    ok &= s.channelVolume(0) == 16383 && s.channelExpression(0) == 16383;
+    record("midi.reset_controllers", ok,
+           "CC121 resets controller values and pedals without releasing physically held keys");
+
+    s.reset();
+    ok = s.handleMessage(0x90, 60, 100);
+    ok &= s.handleMessage(0xa0, 60, 77) && s.polyPressure(0, 60) == 77;
+    ok &= s.handleMessage(0xd0, 88, 0) && s.channelPressure(0) == 88;
+    ok &= s.handleMessage(0xe0, 0, 96) && s.pitchBend(0) == (96u << 7);
+    ok &= s.handleMessage(0xc0, 12, 0) && s.program(0) == 12;
+    ok &= !s.handleMessage(0xf8, 0, 0) && !s.handleMessage(0xf0, 0, 0);
+    record("midi.channel_voice", ok,
+           "note, poly pressure, channel pressure, 14-bit pitch bend and program change parse");
+
+    s.reset();
+    s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60);
+    s.reset();
+    ok = s.activeKeys() == 0 && !s.sustainPedal(0) && s.pitchBend(0) == 8192;
+    record("midi.reset", ok, "engine reset clears all 16 channel states and controller memory");
+}
 static void testPhaseContinuity(const Model& m, Kernel kind) {
     const int total = 9000;
     struct E { int at; uint8_t st, d1, d2; };

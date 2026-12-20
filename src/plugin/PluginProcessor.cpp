@@ -174,48 +174,78 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
 
         int eventCount = 0;
+        uint32_t eventOrder = 0;
         auto addEvent = [&](int sourceOffset, uint8_t status, uint8_t data1, uint8_t data2) {
             if (eventCount >= kMaxMidiEvents) {
                 droppedMidiEvents_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            eventScratch_[static_cast<size_t>(eventCount++)] = {sourceOffset, status, data1, data2};
+            queuedMidiEvents_[static_cast<size_t>(eventCount++)] =
+                {sourceOffset, eventOrder++, status, data1, data2};
             lastMidiEvent_.store((static_cast<uint32_t>(status) << 16) |
                                  (static_cast<uint32_t>(data1) << 8) |
                                   static_cast<uint32_t>(data2), std::memory_order_relaxed);
             midiEventCount_.fetch_add(1, std::memory_order_relaxed);
         };
 
-        // On-screen keyboard transitions are emitted at the start of the current block.
-        if (blockStart == 0) {
-            const int sourceOffset = hostToSource_[0];
-            for (int note = 0; note < 128; ++note) {
-                const uint8_t velocity = virtualNotes_[static_cast<size_t>(note)].load(std::memory_order_relaxed);
-                const uint8_t previous = previousVirtualNotes_[note];
-                if (velocity == previous) continue;
-                if (previous != 0) addEvent(sourceOffset, 0x80, static_cast<uint8_t>(note), 0);
-                if (velocity != 0) addEvent(sourceOffset, 0x90, static_cast<uint8_t>(note), velocity);
-                previousVirtualNotes_[note] = velocity;
-            }
-        }
-
+        const int channelFilter = midiChannelFilter_.load(std::memory_order_relaxed);
         for (const auto metadata : midiMessages) {
             const int hostOffset = metadata.samplePosition;
             if (hostOffset < blockStart || hostOffset >= blockStart + blockSamples) continue;
+
             const auto& message = metadata.getMessage();
             const auto* raw = message.getRawData();
             const int rawBytes = message.getRawDataSize();
             if (raw == nullptr || rawBytes <= 0 || (raw[0] & 0x80u) == 0) continue;
+
             const uint8_t status = raw[0];
-            const uint8_t data1 = rawBytes > 1 ? raw[1] : 0;
-            const uint8_t data2 = rawBytes > 2 ? raw[2] : 0;
+            // This instrument consumes MIDI 1.0 channel-voice messages. System common,
+            // SysEx and real-time messages are not part of the 88-key model input.
+            if (status >= 0xf0) continue;
+            const int messageChannel = static_cast<int>(status & 0x0fu) + 1;
+            if (channelFilter != 0 && messageChannel != channelFilter) continue;
+
+            const uint8_t data1 = rawBytes > 1 ? static_cast<uint8_t>(raw[1] & 0x7fu) : 0;
+            const uint8_t data2 = rawBytes > 2 ? static_cast<uint8_t>(raw[2] & 0x7fu) : 0;
             const int localOffset = hostOffset - blockStart;
             addEvent(hostToSource_[static_cast<size_t>(localOffset)], status, data1, data2);
         }
 
-        // The on-screen events are appended first at block offset zero. JUCE's MidiBuffer
-        // iteration is sample-sorted, and host offsets map monotonically to engine offsets,
-        // so the merged event array is already sorted without a realtime allocation.
+        // The virtual keyboard shares the selected MIDI channel (Ch 1 in Omni mode).
+        // Adding these transitions after host events gives deterministic ordering when
+        // a physical controller and the on-screen keyboard touch the same key/sample.
+        if (blockStart == 0) {
+            const int sourceOffset = hostToSource_[0];
+            const uint8_t virtualChannel = static_cast<uint8_t>(
+                (channelFilter == 0 ? 0 : channelFilter - 1) & 0x0f);
+            for (int note = 0; note < 128; ++note) {
+                const uint8_t velocity = virtualNotes_[static_cast<size_t>(note)].load(std::memory_order_relaxed);
+                const uint8_t previous = previousVirtualNotes_[note];
+                if (velocity == previous) continue;
+                if (previous != 0)
+                    addEvent(sourceOffset, static_cast<uint8_t>(0x80u | virtualChannel),
+                             static_cast<uint8_t>(note), 0);
+                if (velocity != 0)
+                    addEvent(sourceOffset, static_cast<uint8_t>(0x90u | virtualChannel),
+                             static_cast<uint8_t>(note), velocity);
+                previousVirtualNotes_[note] = velocity;
+            }
+        }
+
+        // Merge physical and virtual events by engine-sample offset. The sequence number
+        // preserves MIDI-buffer order for equal offsets; no allocation or lock is used.
+        auto first = queuedMidiEvents_.begin();
+        auto last = first + eventCount;
+        std::sort(first, last, [](const QueuedMidiEvent& a, const QueuedMidiEvent& b) {
+            if (a.sampleOffset != b.sampleOffset) return a.sampleOffset < b.sampleOffset;
+            return a.order < b.order;
+        });
+        for (int i = 0; i < eventCount; ++i) {
+            const auto& queued = queuedMidiEvents_[static_cast<size_t>(i)];
+            eventScratch_[static_cast<size_t>(i)] =
+                {queued.sampleOffset, queued.status, queued.data1, queued.data2};
+        }
+
         slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
         if (ratio == 1.0 && sourceSamples == blockSamples) {
             // Matched rates need no interpolation. Bypassing the resampler preserves the
@@ -387,7 +417,15 @@ pssm::ModelSize PianoSSMProcessor::getSelectedSize() const noexcept {
 
 void PianoSSMProcessor::setVirtualNote(int note, uint8_t velocity) noexcept {
     if (note >= 0 && note < 128)
-        virtualNotes_[static_cast<size_t>(note)].store(velocity, std::memory_order_relaxed);
+        virtualNotes_[static_cast<size_t>(note)].store(static_cast<uint8_t>(velocity & 0x7fu),
+                                                       std::memory_order_relaxed);
+}
+
+void PianoSSMProcessor::setMidiChannelFilter(int channel) noexcept {
+    const int clamped = juce::jlimit(0, 16, channel);
+    const int previous = midiChannelFilter_.exchange(clamped, std::memory_order_acq_rel);
+    if (previous != clamped)
+        midiResetPending_.store(true, std::memory_order_release);
 }
 
 void PianoSSMProcessor::getStateInformation(juce::MemoryBlock& destData) {
@@ -397,6 +435,7 @@ void PianoSSMProcessor::getStateInformation(juce::MemoryBlock& destData) {
     xml.setAttribute("sampleRate", selectedSampleRate_.load(std::memory_order_relaxed));
     xml.setAttribute("year", static_cast<int>(selectedYear_.load(std::memory_order_relaxed)));
     xml.setAttribute("masterGain", static_cast<double>(masterGain_.load(std::memory_order_relaxed)));
+    xml.setAttribute("midiChannel", midiChannelFilter_.load(std::memory_order_relaxed));
     copyXmlToBinary(xml, destData);
 }
 
@@ -405,6 +444,7 @@ void PianoSSMProcessor::setStateInformation(const void* data, int sizeInBytes) {
     if (xml == nullptr || !xml->hasTagName("PSSMState")) return;
 
     setMasterGain(static_cast<float>(xml->getDoubleAttribute("masterGain", 1.0)));
+    setMidiChannelFilter(xml->getIntAttribute("midiChannel", 0));
     const juce::File bankFile(xml->getStringAttribute("bank"));
     const auto sizeValue = xml->getIntAttribute("size", static_cast<int>(pssm::ModelSize::L));
     const auto size = sizeValue == static_cast<int>(pssm::ModelSize::XL) ? pssm::ModelSize::XL

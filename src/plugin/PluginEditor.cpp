@@ -1,20 +1,79 @@
 #include "PluginEditor.h"
 
-#include <array>
+#include <algorithm>
 #include <cmath>
 
 namespace {
+const juce::Colour kBackground{0xff09111a};
+const juce::Colour kPanel{0xff111d29};
+const juce::Colour kPanelRaised{0xff172635};
+const juce::Colour kBorder{0xff263a4b};
+const juce::Colour kText{0xffe8f0f5};
+const juce::Colour kMuted{0xff8da2b2};
+const juce::Colour kAccent{0xff59d7c3};
+const juce::Colour kAccentDim{0xff246b69};
+
 juce::String midiNoteName(int note) {
     static constexpr const char* names[] = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     };
     return juce::String(names[note % 12]) + juce::String(note / 12 - 1);
 }
+
+juce::String rateName(int rate) {
+    return rate <= 0 ? "--" : juce::String(rate / 1000.0, 1) + " kHz";
+}
+
+void styleLabel(juce::Label& label, const juce::String& text,
+                float fontSize, juce::Colour colour, bool bold = false) {
+    label.setText(text, juce::dontSendNotification);
+    label.setFont(juce::Font(fontSize, bold ? juce::Font::bold : juce::Font::plain));
+    label.setColour(juce::Label::textColourId, colour);
+    label.setJustificationType(juce::Justification::centredLeft);
+}
+}
+
+PianoSSMLookAndFeel::PianoSSMLookAndFeel() {
+    setColour(juce::Label::textColourId, kText);
+    setColour(juce::ComboBox::backgroundColourId, kPanelRaised);
+    setColour(juce::ComboBox::textColourId, kText);
+    setColour(juce::ComboBox::outlineColourId, kBorder);
+    setColour(juce::ComboBox::arrowColourId, kAccent);
+    setColour(juce::PopupMenu::backgroundColourId, kPanelRaised);
+    setColour(juce::PopupMenu::textColourId, kText);
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, kAccentDim);
+    setColour(juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+    setColour(juce::Slider::thumbColourId, kAccent);
+    setColour(juce::Slider::trackColourId, kAccent);
+    setColour(juce::Slider::backgroundColourId, juce::Colour(0xff263746));
+    setColour(juce::TextButton::textColourOffId, kText);
+    setColour(juce::TextButton::textColourOnId, kText);
+    setColour(juce::TextButton::buttonColourId, kPanelRaised);
+}
+
+void PianoSSMLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button,
+                                                const juce::Colour& background,
+                                                bool highlighted, bool down) {
+    auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+    auto fill = background;
+    if (down) fill = fill.brighter(0.13f);
+    else if (highlighted) fill = fill.brighter(0.08f);
+    const bool primary = button.getComponentID() == "primary";
+    if (primary) fill = down ? kAccentDim : kAccent;
+    g.setColour(fill);
+    g.fillRoundedRectangle(bounds, 8.0f);
+    g.setColour(primary ? kAccent : kBorder);
+    g.drawRoundedRectangle(bounds, 8.0f, 1.0f);
 }
 
 PianoSSMKeyboard::PianoSSMKeyboard(PianoSSMProcessor& processor)
     : processor_(processor) {
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    setWantsKeyboardFocus(true);
+}
+
+PianoSSMKeyboard::~PianoSSMKeyboard() {
+    if (pressedNote_ >= 0) processor_.setVirtualNote(pressedNote_, 0);
 }
 
 bool PianoSSMKeyboard::isBlackKey(int note) const noexcept {
@@ -32,16 +91,18 @@ int PianoSSMKeyboard::whiteKeyIndex(int note) const noexcept {
 }
 
 int PianoSSMKeyboard::noteAt(juce::Point<float> point) const noexcept {
+    if (!getLocalBounds().toFloat().contains(point)) return -1;
     const int whiteCount = whiteKeyIndex(kLastNote) + 1;
     const float whiteWidth = getWidth() / static_cast<float>(whiteCount);
-    const float blackWidth = whiteWidth * 0.62f;
-    const float blackHeight = getHeight() * 0.61f;
+    const float blackWidth = whiteWidth * 0.60f;
+    const float blackHeight = getHeight() * 0.59f;
 
     if (point.y <= blackHeight) {
         for (int note = kFirstNote; note <= kLastNote; ++note) {
             if (!isBlackKey(note)) continue;
             const float center = (static_cast<float>(whiteKeyIndex(note - 1)) + 1.0f) * whiteWidth;
-            const juce::Rectangle<float> key(center - blackWidth * 0.5f, 0.0f, blackWidth, blackHeight);
+            const juce::Rectangle<float> key(center - blackWidth * 0.5f, 0.0f,
+                                               blackWidth, blackHeight);
             if (key.contains(point)) return note;
         }
     }
@@ -65,95 +126,117 @@ void PianoSSMKeyboard::setPressedNote(int note) {
 void PianoSSMKeyboard::paint(juce::Graphics& g) {
     const int whiteCount = whiteKeyIndex(kLastNote) + 1;
     const float whiteWidth = getWidth() / static_cast<float>(whiteCount);
-    const float blackWidth = whiteWidth * 0.62f;
-    const float blackHeight = getHeight() * 0.61f;
+    const float blackWidth = whiteWidth * 0.60f;
+    const float blackHeight = getHeight() * 0.59f;
 
-    g.fillAll(juce::Colour(0xff111820));
+    g.fillAll(kPanel);
     for (int note = kFirstNote; note <= kLastNote; ++note) {
         if (isBlackKey(note)) continue;
         const float x = static_cast<float>(whiteKeyIndex(note)) * whiteWidth;
         const bool pressed = note == pressedNote_;
-        g.setColour(pressed ? juce::Colour(0xff83c5be) : juce::Colour(0xffe9edf0));
-        g.fillRect(juce::Rectangle<float>(x, 0.0f, whiteWidth, getHeight()));
-        g.setColour(juce::Colour(0xff38434d));
-        g.drawRect(juce::Rectangle<float>(x, 0.0f, whiteWidth, getHeight()), 1.0f);
+        auto key = juce::Rectangle<float>(x + 0.5f, 0.5f, whiteWidth - 1.0f,
+                                          static_cast<float>(getHeight()) - 1.0f);
+        juce::ColourGradient gradient(pressed ? juce::Colour(0xffb9fff0) : juce::Colour(0xfff4f7f8),
+                                      0.0f, 0.0f,
+                                      pressed ? juce::Colour(0xff5fc9b7) : juce::Colour(0xffc6d0d7),
+                                      0.0f, static_cast<float>(getHeight()), false);
+        g.setGradientFill(gradient);
+        g.fillRoundedRectangle(key, 3.0f);
+        g.setColour(juce::Colour(0xff738492));
+        g.drawRoundedRectangle(key, 3.0f, 0.8f);
+        if (note % 12 == 0 && whiteWidth >= 10.0f) {
+            g.setColour(pressed ? juce::Colour(0xff103b38) : juce::Colour(0xff627583));
+            g.setFont(juce::Font(juce::jlimit(8.0f, 10.0f, whiteWidth * 0.55f),
+                                 juce::Font::bold));
+            g.drawText(midiNoteName(note), key.toNearestInt().withTrimmedTop(getHeight() - 18)
+                       .withHeight(14), juce::Justification::centred, false);
+        }
     }
 
     for (int note = kFirstNote; note <= kLastNote; ++note) {
         if (!isBlackKey(note)) continue;
         const float center = (static_cast<float>(whiteKeyIndex(note - 1)) + 1.0f) * whiteWidth;
-        const juce::Rectangle<float> key(center - blackWidth * 0.5f, 0.0f, blackWidth, blackHeight);
-        g.setColour(note == pressedNote_ ? juce::Colour(0xff287a78) : juce::Colour(0xff17212a));
-        g.fillRoundedRectangle(key, 2.5f);
-        g.setColour(juce::Colour(0xff06090d));
-        g.drawRoundedRectangle(key, 2.5f, 1.0f);
+        const juce::Rectangle<float> key(center - blackWidth * 0.5f, 0.0f,
+                                          blackWidth, blackHeight);
+        const bool pressed = note == pressedNote_;
+        juce::ColourGradient gradient(pressed ? juce::Colour(0xff57c7b6) : juce::Colour(0xff344958),
+                                      key.getX(), 0.0f,
+                                      pressed ? juce::Colour(0xff236d67) : juce::Colour(0xff0b141d),
+                                      key.getX(), blackHeight, false);
+        g.setGradientFill(gradient);
+        g.fillRoundedRectangle(key, 3.0f);
+        g.setColour(juce::Colour(0xff03070b));
+        g.drawRoundedRectangle(key, 3.0f, 1.0f);
     }
 }
 
 void PianoSSMKeyboard::mouseDown(const juce::MouseEvent& event) {
-    setPressedNote(noteAt(event.position));
+    if (event.mods.isLeftButtonDown())
+        setPressedNote(noteAt(event.position));
 }
 
 void PianoSSMKeyboard::mouseDrag(const juce::MouseEvent& event) {
-    setPressedNote(noteAt(event.position));
+    if (event.mods.isLeftButtonDown())
+        setPressedNote(noteAt(event.position));
 }
 
 void PianoSSMKeyboard::mouseUp(const juce::MouseEvent&) {
     setPressedNote(-1);
 }
 
-void PianoSSMLcd::setLines(const juce::String& a, const juce::String& b,
-                           const juce::String& c, const juce::String& d) {
+void PianoSSMStatusPanel::setLines(const juce::String& a, const juce::String& b,
+                                    const juce::String& c, const juce::String& d) {
     lines_ = {{a, b, c, d}};
     repaint();
 }
 
-void PianoSSMLcd::paint(juce::Graphics& g) {
+void PianoSSMStatusPanel::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
-    g.setColour(juce::Colour(0xff050505));
-    g.fillRoundedRectangle(bounds, 4.0f);
-    g.setColour(juce::Colour(0xff777777));
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
-    g.setColour(juce::Colour(0xffeeeeee));
-    g.setFont(juce::Font("Courier New", 12.0f, juce::Font::plain));
-
-    const float rowHeight = 15.0f;
+    g.setColour(juce::Colour(0xff0b141e));
+    g.fillRoundedRectangle(bounds, 10.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 10.0f, 1.0f);
+    g.setFont(juce::Font("Consolas", 10.5f, juce::Font::plain));
     for (size_t i = 0; i < lines_.size(); ++i) {
-        const auto y = 6.0f + static_cast<float>(i) * rowHeight;
-        g.drawText(lines_[i], 9, static_cast<int>(y), getWidth() - 18, 14,
+        const float y = 6.0f + static_cast<float>(i) * 15.0f;
+        g.setColour(i == 0 ? kAccent : (i == 1 ? kText : kMuted));
+        g.drawText(lines_[i], 12, static_cast<int>(y), getWidth() - 24, 17,
                    juce::Justification::centredLeft, true);
     }
 }
 
 PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     : AudioProcessorEditor(&processor), processor_(processor), keyboard_(processor) {
-    setSize(800, 500);
+    setSize(1080, 760);
     setResizable(true, true);
-    setResizeLimits(680, 440, 1100, 700);
+    setResizeLimits(840, 650, 1500, 1100);
+    setLookAndFeel(&lookAndFeel_);
 
-    titleLabel_.setText("PIANO-SSM", juce::dontSendNotification);
-    titleLabel_.setFont(juce::Font(26.0f, juce::Font::bold));
-    titleLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffeef4f6));
+    styleLabel(titleLabel_, "PIANO-SSM", 25.0f, kText, true);
+    styleLabel(subtitleLabel_, "MODEL-BASED INSTRUMENT  /  MIDI WORKSTATION", 10.5f, kMuted, true);
+    styleLabel(bankLabel_, "No model bank loaded", 12.0f, kText);
+    styleLabel(sizeLabel_, "MODEL SIZE", 10.0f, kMuted, true);
+    styleLabel(rateLabel_, "ENGINE RATE", 10.0f, kMuted, true);
+    styleLabel(yearLabel_, "MODEL HEAD", 10.0f, kMuted, true);
+    styleLabel(channelLabel_, "MIDI INPUT", 10.0f, kMuted, true);
+    styleLabel(volumeLabel_, "MASTER OUTPUT", 10.0f, kMuted, true);
+    styleLabel(gainValueLabel_, "0.0 dB", 17.0f, kAccent, true);
+    styleLabel(statusLabel_, "READY  /  Select a model and play", 11.0f, kAccent, true);
+
     addAndMakeVisible(titleLabel_);
-
-    bankLabel_.setText("No model bank loaded", juce::dontSendNotification);
-    bankLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffa9b7c0));
+    addAndMakeVisible(subtitleLabel_);
     addAndMakeVisible(bankLabel_);
+    addAndMakeVisible(sizeLabel_);
+    addAndMakeVisible(rateLabel_);
+    addAndMakeVisible(yearLabel_);
+    addAndMakeVisible(channelLabel_);
+    addAndMakeVisible(volumeLabel_);
+    addAndMakeVisible(gainValueLabel_);
+    addAndMakeVisible(statusLabel_);
 
-    const auto configureLabel = [this](juce::Label& label, const juce::String& text) {
-        label.setText(text, juce::dontSendNotification);
-        label.setColour(juce::Label::textColourId, juce::Colour(0xffb9c7cf));
-        label.setJustificationType(juce::Justification::centredLeft);
-        addAndMakeVisible(label);
-    };
-    configureLabel(sizeLabel_, "Model size");
-    configureLabel(rateLabel_, "Engine rate");
-    configureLabel(yearLabel_, "Year head");
-    configureLabel(volumeLabel_, "MASTER");
-
-    sizeBox_.addItem("S  /  Light CPU", static_cast<int>(pssm::ModelSize::S));
-    sizeBox_.addItem("L  /  Balanced", static_cast<int>(pssm::ModelSize::L));
-    sizeBox_.addItem("XL  /  Highest capacity", static_cast<int>(pssm::ModelSize::XL));
+    sizeBox_.addItem("S   /   LIGHT", static_cast<int>(pssm::ModelSize::S));
+    sizeBox_.addItem("L   /   BALANCED", static_cast<int>(pssm::ModelSize::L));
+    sizeBox_.addItem("XL  /   HIGH CAPACITY", static_cast<int>(pssm::ModelSize::XL));
     sizeBox_.setSelectedId(static_cast<int>(processor_.getSelectedSize()), juce::dontSendNotification);
     addAndMakeVisible(sizeBox_);
 
@@ -168,106 +251,173 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     yearBox_.setSelectedId(static_cast<int>(processor_.getSelectedYear()), juce::dontSendNotification);
     addAndMakeVisible(yearBox_);
 
-    volumeSlider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    volumeSlider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 62, 17);
-    volumeSlider_.setRange(0.0, 1.0, 0.001);
-    volumeSlider_.setValue(processor_.getMasterGain(), juce::dontSendNotification);
-    volumeSlider_.setDoubleClickReturnValue(true, 1.0);
-    volumeSlider_.setTextBoxIsEditable(false);
-    volumeSlider_.textFromValueFunction = [](double value) {
-        return juce::String(static_cast<int>(std::lround(value * 100.0))) + "%";
-    };
-    volumeSlider_.onValueChange = [this] {
-        processor_.setMasterGain(static_cast<float>(volumeSlider_.getValue()));
-    };
+    channelBox_.addItem("OMNI  /  ALL CHANNELS", 1);
+    for (int channel = 1; channel <= 16; ++channel)
+        channelBox_.addItem("CHANNEL " + juce::String(channel), channel + 1);
+    channelBox_.setSelectedId(processor_.getMidiChannelFilter() + 1, juce::dontSendNotification);
+    addAndMakeVisible(channelBox_);
+
+    volumeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+    volumeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    volumeSlider_.setRange(-60.0, 0.0, 0.1);
+    volumeSlider_.setValue(juce::Decibels::gainToDecibels(processor_.getMasterGain(), -60.0f),
+                           juce::dontSendNotification);
+    volumeSlider_.setDoubleClickReturnValue(true, 0.0);
+    volumeSlider_.setScrollWheelEnabled(true);
+    volumeSlider_.onValueChange = [this] { updateGain(); };
     addAndMakeVisible(volumeSlider_);
 
+    browseButton_.setComponentID("secondary");
+    applyButton_.setComponentID("primary");
+    midiResetButton_.setComponentID("secondary");
     addAndMakeVisible(browseButton_);
     addAndMakeVisible(applyButton_);
     addAndMakeVisible(midiResetButton_);
-    addAndMakeVisible(lcd_);
+    addAndMakeVisible(statusPanel_);
     addAndMakeVisible(keyboard_);
-
-    statusLabel_.setColour(juce::Label::textColourId, juce::Colour(0xff83c5be));
-    statusLabel_.setJustificationType(juce::Justification::centredLeft);
-    statusLabel_.setText(processor_.isModelReady() ? "Model ready - MIDI input enabled" :
-                                                    "Load a model bank to begin", juce::dontSendNotification);
-    addAndMakeVisible(statusLabel_);
 
     browseButton_.onClick = [this] { browseForBank(); };
     applyButton_.onClick = [this] { applySelection(); };
     midiResetButton_.onClick = [this] {
         processor_.requestMidiReset();
-        statusLabel_.setText("MIDI keys and pedals reset; audio tail is preserved",
+        statusLabel_.setText("MIDI STATE CLEARED  /  RELEASE AND RETRIGGER HELD KEYS",
                              juce::dontSendNotification);
+    };
+    channelBox_.onChange = [this] {
+        processor_.setMidiChannelFilter(channelBox_.getSelectedId() - 1);
+        statusLabel_.setText(channelBox_.getSelectedId() == 1
+            ? "MIDI INPUT  /  OMNI CHANNEL MODE"
+            : "MIDI INPUT  /  FILTERED TO CHANNEL " +
+              juce::String(channelBox_.getSelectedId() - 1), juce::dontSendNotification);
     };
 
     refreshChoices();
-    startTimerHz(12);
-    refreshLcd();
+    updateGain();
+    refreshTelemetry();
+    startTimerHz(15);
+}
+
+PianoSSMEditor::~PianoSSMEditor() {
+    setLookAndFeel(nullptr);
 }
 
 void PianoSSMEditor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xff18232d));
-    g.setColour(juce::Colour(0xff263642));
-    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.0f), 12.0f, 1.0f);
-    g.setColour(juce::Colour(0xff83c5be));
-    g.fillRoundedRectangle(juce::Rectangle<float>(18.0f, 20.0f, 4.0f, 34.0f), 2.0f);
-    g.setColour(juce::Colour(0xffa9b7c0));
-    g.setFont(12.0f);
-    g.drawText("SELECT A MODEL  /  PLAY WITH MIDI OR THE ON-SCREEN KEYBOARD",
-               20, 60, getWidth() - 40, 20, juce::Justification::centredLeft);
+    g.fillAll(kBackground);
+    juce::ColourGradient background(juce::Colour(0xff142433), 0.0f, 0.0f,
+                                     kBackground, 0.0f, static_cast<float>(getHeight()), false);
+    g.setGradientFill(background);
+    g.fillRect(getLocalBounds());
+
+    auto area = getLocalBounds().reduced(22).toFloat();
+    auto header = area.removeFromTop(64.0f);
+    g.setColour(kAccent);
+    g.fillRoundedRectangle(juce::Rectangle<float>(header.getX(), header.getY() + 8.0f,
+                                                   4.0f, 38.0f), 2.0f);
+    g.setColour(kMuted);
+    g.setFont(10.0f);
+    g.drawText("01  /  INSTRUMENT BANK", 26, 87, getWidth() - 52, 14,
+               juce::Justification::centredLeft);
+
+    auto bank = area.removeFromTop(76.0f);
+    g.setColour(kPanel);
+    g.fillRoundedRectangle(bank, 12.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(bank, 12.0f, 1.0f);
+    area.removeFromTop(14.0f);
+
+    auto controls = area.removeFromTop(188.0f);
+    const float leftWidth = controls.getWidth() * 0.61f;
+    auto modelPanel = controls.removeFromLeft(leftWidth);
+    g.setColour(kPanel);
+    g.fillRoundedRectangle(modelPanel, 12.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(modelPanel, 12.0f, 1.0f);
+    controls.removeFromLeft(14.0f);
+    g.setColour(kPanel);
+    g.fillRoundedRectangle(controls, 12.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(controls, 12.0f, 1.0f);
+    area.removeFromTop(14.0f);
+
+    auto performance = area;
+    g.setColour(kPanel);
+    g.fillRoundedRectangle(performance, 12.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(performance, 12.0f, 1.0f);
+    g.setColour(kMuted);
+    g.setFont(10.0f);
+    g.drawText("04  /  88-KEY PERFORMANCE INPUT", performance.getX() + 16.0f,
+               performance.getY() + 10.0f, 300.0f, 16.0f,
+               juce::Justification::centredLeft);
+    g.setColour(kAccentDim);
+    g.drawText("A0  -  C8     /     CLICK OR DRAG TO PLAY", performance.getRight() - 330.0f,
+               performance.getY() + 10.0f, 314.0f, 16.0f,
+               juce::Justification::centredRight);
 }
 
 void PianoSSMEditor::resized() {
-    auto area = getLocalBounds().reduced(20);
-    titleLabel_.setBounds(area.removeFromTop(36));
-    area.removeFromTop(8);
+    auto area = getLocalBounds().reduced(22);
+    auto header = area.removeFromTop(64);
+    titleLabel_.setBounds(header.removeFromTop(34).withWidth(300));
+    subtitleLabel_.setBounds(header.removeFromTop(18).withHeight(18));
 
-    auto bankRow = area.removeFromTop(34);
-    browseButton_.setBounds(bankRow.removeFromRight(145));
-    bankRow.removeFromRight(10);
-    bankLabel_.setBounds(bankRow);
-    area.removeFromTop(10);
+    area.removeFromTop(14);
+    auto bank = area.removeFromTop(76).reduced(16, 12);
+    browseButton_.setBounds(bank.removeFromRight(128).withHeight(36).withY(bank.getY() + 8));
+    bank.removeFromRight(12);
+    bankLabel_.setBounds(bank.withY(bank.getY() + 8).withHeight(36));
 
-    auto operatingRow = area.removeFromTop(88);
-    auto volumeArea = operatingRow.removeFromLeft(90);
-    volumeLabel_.setBounds(volumeArea.removeFromTop(17));
-    volumeSlider_.setBounds(volumeArea);
-    operatingRow.removeFromLeft(10);
+    area.removeFromTop(14);
+    auto controls = area.removeFromTop(188);
+    const int leftWidth = static_cast<int>(controls.getWidth() * 0.61f);
+    auto modelPanel = controls.removeFromLeft(leftWidth).reduced(16, 12);
+    controls.removeFromLeft(14);
+    auto outputPanel = controls.reduced(16, 12);
 
-    auto resetArea = operatingRow.removeFromLeft(130);
-    midiResetButton_.setBounds(resetArea.withY(resetArea.getY() + 27).withHeight(30));
-    operatingRow.removeFromLeft(8);
-
-    auto lcdArea = operatingRow.removeFromRight(285);
-    lcd_.setBounds(lcdArea.withY(lcdArea.getY() + 3).withHeight(80));
-
-    area.removeFromTop(8);
-    auto controls = area.removeFromTop(58);
-    auto field = [&](juce::Label& label, juce::ComboBox& combo, int width) {
-        auto column = controls.removeFromLeft(width);
-        label.setBounds(column.removeFromTop(18));
-        column.removeFromTop(4);
-        combo.setBounds(column.removeFromTop(30).reduced(0, 1));
-        controls.removeFromLeft(14);
+    auto modelFields = modelPanel.removeFromTop(68);
+    auto field = [](juce::Rectangle<int> r, juce::Label& label, juce::ComboBox& box) {
+        label.setBounds(r.removeFromTop(17));
+        r.removeFromTop(5);
+        box.setBounds(r.removeFromTop(32));
     };
-    field(sizeLabel_, sizeBox_, 205);
-    field(rateLabel_, rateBox_, 130);
-    field(yearLabel_, yearBox_, 115);
-    applyButton_.setBounds(controls.removeFromLeft(145).withY(controls.getY() + 22).withHeight(32));
+    const int gap = 12;
+    const int col = (modelFields.getWidth() - gap * 2) / 3;
+    auto a = modelFields.removeFromLeft(col);
+    modelFields.removeFromLeft(gap);
+    auto b = modelFields.removeFromLeft(col);
+    modelFields.removeFromLeft(gap);
+    auto c = modelFields;
+    field(a, sizeLabel_, sizeBox_);
+    field(b, rateLabel_, rateBox_);
+    field(c, yearLabel_, yearBox_);
 
-    area.removeFromTop(8);
-    statusLabel_.setBounds(area.removeFromTop(22));
-    area.removeFromTop(6);
-    keyboard_.setBounds(area.removeFromTop(juce::jmax(120, area.getHeight())));
+    auto modelBottom = modelPanel.removeFromBottom(56);
+    field(juce::Rectangle<int>(modelBottom.getX(), modelBottom.getY(), modelBottom.getWidth() / 2,
+                               modelBottom.getHeight()), channelLabel_, channelBox_);
+    applyButton_.setBounds(modelBottom.removeFromRight(146).withHeight(34).withY(modelBottom.getY() + 4));
+
+    auto outputTop = outputPanel.removeFromTop(20);
+    volumeLabel_.setBounds(outputTop.removeFromLeft(outputTop.getWidth() - 105));
+    gainValueLabel_.setBounds(outputTop);
+    outputPanel.removeFromTop(4);
+    volumeSlider_.setBounds(outputPanel.removeFromTop(22));
+    outputPanel.removeFromTop(5);
+    auto outputBottom = outputPanel.removeFromTop(30);
+    midiResetButton_.setBounds(outputBottom.removeFromLeft(118).withHeight(34));
+    outputBottom.removeFromLeft(10);
+    statusLabel_.setBounds(outputBottom);
+    outputPanel.removeFromTop(5);
+    statusPanel_.setBounds(outputPanel.removeFromTop(70));
+
+    area.removeFromTop(14);
+    auto performance = area.reduced(14, 30);
+    keyboard_.setBounds(performance);
 }
 
 void PianoSSMEditor::browseForBank() {
     chooser_ = std::make_unique<juce::FileChooser>(
         "Select the combined Piano-SSM model bank",
-        juce::File::getSpecialLocation(juce::File::userHomeDirectory),
-        "*.pssmb");
+        juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.pssmb");
 
     juce::Component::SafePointer<PianoSSMEditor> safeThis(this);
     chooser_->launchAsync(
@@ -276,24 +426,16 @@ void PianoSSMEditor::browseForBank() {
             if (safeThis == nullptr) return;
             const auto selectedFile = chooser.getResult();
             if (selectedFile == juce::File()) return;
-
             juce::String error;
             if (safeThis->processor_.loadModelBank(selectedFile, error)) {
-                safeThis->bankLabel_.setText(selectedFile.getFileName(), juce::dontSendNotification);
-                safeThis->sizeBox_.setSelectedId(static_cast<int>(safeThis->processor_.getSelectedSize()),
-                                                  juce::dontSendNotification);
-                safeThis->rateBox_.setSelectedId(safeThis->processor_.getSelectedSampleRate(),
-                                                  juce::dontSendNotification);
-                safeThis->yearBox_.setSelectedId(static_cast<int>(safeThis->processor_.getSelectedYear()),
-                                                  juce::dontSendNotification);
-                safeThis->statusLabel_.setText(
-                    "Model bank loaded - " + juce::String(safeThis->processor_.getModelChoices().size()) +
-                    " models available", juce::dontSendNotification);
+                safeThis->statusLabel_.setText("MODEL BANK LOADED  /  " +
+                    juce::String(safeThis->processor_.getModelChoices().size()) + " ENTRIES",
+                    juce::dontSendNotification);
+                safeThis->refreshChoices();
             } else {
-                safeThis->statusLabel_.setText("Load failed: " + error, juce::dontSendNotification);
+                safeThis->statusLabel_.setText("LOAD FAILED  /  " + error, juce::dontSendNotification);
             }
-            safeThis->refreshChoices();
-            safeThis->refreshLcd();
+            safeThis->refreshTelemetry();
         });
 }
 
@@ -310,31 +452,33 @@ void PianoSSMEditor::applySelection() {
     const auto size = static_cast<pssm::ModelSize>(sizeBox_.getSelectedId());
     const int rate = rateBox_.getSelectedId();
     const uint32_t year = static_cast<uint32_t>(yearBox_.getSelectedId());
-
     juce::String error;
     if (processor_.selectModel(size, rate, year, error))
-        statusLabel_.setText("Active: " + juce::String(pssm::modelSizeName(size)) + " / " +
-                             juce::String(rate / 1000.0, 1) + " kHz / " + juce::String(year) +
-                             "  -  resampled to host rate", juce::dontSendNotification);
+        statusLabel_.setText("ACTIVE  /  " + juce::String(pssm::modelSizeName(size)) + "  /  " +
+                             rateName(rate) + "  /  " + juce::String(year), juce::dontSendNotification);
     else
-        statusLabel_.setText("Selection failed: " + error, juce::dontSendNotification);
-    refreshLcd();
+        statusLabel_.setText("MODEL SWITCH FAILED  /  " + error, juce::dontSendNotification);
+    refreshTelemetry();
+}
+
+void PianoSSMEditor::updateGain() {
+    const float db = static_cast<float>(volumeSlider_.getValue());
+    processor_.setMasterGain(juce::Decibels::decibelsToGain(db, -60.0f));
+    gainValueLabel_.setText(db <= -59.9f ? "-INF dB" : juce::String(db, 1) + " dB",
+                            juce::dontSendNotification);
 }
 
 void PianoSSMEditor::timerCallback() {
-    refreshLcd();
+    refreshTelemetry();
 }
 
-void PianoSSMEditor::refreshLcd() {
+void PianoSSMEditor::refreshTelemetry() {
     const bool ready = processor_.isModelReady();
     const int hostRate = processor_.getHostSampleRate();
     const int engineRate = processor_.getSelectedSampleRate();
-    const auto rateText = [](int rate) {
-        return juce::String(rate / 1000.0, 1) + "K";
-    };
-
+    const int filter = processor_.getMidiChannelFilter();
     const uint32_t packed = processor_.getLastMidiEvent();
-    juce::String midiLine = "MIDI  --       KEYS " +
+    juce::String midiLine = "MIDI  --    KEYS " +
                             juce::String(processor_.getActiveNoteCount()).paddedLeft('0', 2);
     if (packed != 0) {
         const int status = static_cast<int>((packed >> 16) & 0xffu);
@@ -343,34 +487,40 @@ void PianoSSMEditor::refreshLcd() {
         const int type = status & 0xf0;
         const int channel = (status & 0x0f) + 1;
         if (type == 0x90 && data2 > 0)
-            midiLine = "CH" + juce::String(channel) + " " + midiNoteName(data1) + " ON " +
-                       juce::String(data2) + "  K" + juce::String(processor_.getActiveNoteCount());
+            midiLine = "CH" + juce::String(channel) + "  " + midiNoteName(data1) + "  ON " + juce::String(data2);
         else if (type == 0x80 || (type == 0x90 && data2 == 0))
-            midiLine = "CH" + juce::String(channel) + " " + midiNoteName(data1) + " OFF  K" +
-                       juce::String(processor_.getActiveNoteCount());
+            midiLine = "CH" + juce::String(channel) + "  " + midiNoteName(data1) + "  OFF";
         else if (type == 0xb0)
-            midiLine = "CH" + juce::String(channel) + " CC" + juce::String(data1) + "=" +
-                       juce::String(data2) + "  K" + juce::String(processor_.getActiveNoteCount());
-        else
-            midiLine = "MIDI " + juce::String::toHexString(static_cast<int>(packed)).paddedLeft('0', 6) +
-                       "  K" + juce::String(processor_.getActiveNoteCount());
+            midiLine = "CH" + juce::String(channel) + "  CC" + juce::String(data1) + " = " + juce::String(data2);
+        else if (type == 0xe0)
+            midiLine = "CH" + juce::String(channel) + "  PITCH BEND " +
+                       juce::String(data1 | (data2 << 7));
+        else if (type == 0xd0)
+            midiLine = "CH" + juce::String(channel) + "  CHANNEL PRESSURE " + juce::String(data1);
+        else if (type == 0xa0)
+            midiLine = "CH" + juce::String(channel) + "  POLY PRESSURE " +
+                       midiNoteName(data1) + " " + juce::String(data2);
+        else if (type == 0xc0)
+            midiLine = "CH" + juce::String(channel) + "  PROGRAM " + juce::String(data1 + 1);
     }
 
     const float peak = processor_.getOutputPeak();
     const float peakDb = peak > 1.0e-6f ? 20.0f * std::log10(peak) : -90.0f;
-    const auto peakText = juce::String(peakDb, 1);
     const auto loadText = juce::String(processor_.getRealtimeLoadPercent(), 1);
     const auto latency = processor_.getLatencySamples();
     const auto late = processor_.getRealtimeLateCount();
     const auto resamplerResets = processor_.getResamplerResetCount();
     const auto dropped = processor_.getDroppedMidiEventCount();
 
-    lcd_.setLines("PSSM " + juce::String(ready ? "READY" : "NO BANK") +
-                      " H" + rateText(hostRate) + " E" + rateText(engineRate),
-                  midiLine,
-                  "PEAK " + peakText + "dB  RT " + loadText +
-                      "%  LAT " + juce::String(latency),
-                  "LATE " + juce::String(static_cast<int64_t>(late)) +
-                      "  RS " + juce::String(static_cast<int64_t>(resamplerResets)) +
-                      "  DROP " + juce::String(static_cast<int64_t>(dropped)));
+    statusPanel_.setLines(
+        "ENGINE  " + juce::String(ready ? "READY" : "NO BANK") +
+            "   HOST " + rateName(hostRate) + "   MODEL " + rateName(engineRate),
+        midiLine + "   ACTIVE " + juce::String(processor_.getActiveNoteCount()),
+        "OUT " + juce::String(peakDb, 1) + " dB   LOAD " + loadText +
+            "%   LAT " + juce::String(latency),
+        "MIDI " + juce::String(filter == 0 ? "OMNI" : "CH " + juce::String(filter)) +
+            "   EVENTS " + juce::String(static_cast<int64_t>(processor_.getMidiEventCount())) +
+            "   LATE " + juce::String(static_cast<int64_t>(late)) +
+            "   RS " + juce::String(static_cast<int64_t>(resamplerResets)) +
+            "   DROP " + juce::String(static_cast<int64_t>(dropped)));
 }

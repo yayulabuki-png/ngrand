@@ -49,6 +49,8 @@ public:
     uint32_t getSelectedYear() const noexcept { return selectedYear_.load(std::memory_order_relaxed); }
 
     void setVirtualNote(int note, uint8_t velocity) noexcept;
+    void setMidiChannelFilter(int channel) noexcept;
+    int getMidiChannelFilter() const noexcept { return midiChannelFilter_.load(std::memory_order_relaxed); }
 
     void setMasterGain(float linearGain) noexcept;
     float getMasterGain() const noexcept { return masterGain_.load(std::memory_order_relaxed); }
@@ -77,6 +79,11 @@ private:
     static constexpr int kRuntimeSlots = 3;
     static constexpr int kMaxHostBlock = 16384;
     static constexpr int kMaxMidiEvents = 4096;
+    struct QueuedMidiEvent {
+        int sampleOffset = 0;
+        uint32_t order = 0;
+        uint8_t status = 0, data1 = 0, data2 = 0;
+    };
 
     int acquireActiveSlot() noexcept;
     void releaseActiveSlot(int index) noexcept;
@@ -101,9 +108,11 @@ private:
     std::vector<float> sourceScratch_;
     std::array<int, kMaxHostBlock> hostToSource_{};
     std::array<pssm::MidiEvent, kMaxMidiEvents> eventScratch_{};
+    std::array<QueuedMidiEvent, kMaxMidiEvents> queuedMidiEvents_{};
 
     std::atomic<float> masterGain_{1.0f};
     std::atomic<bool> midiResetPending_{false};
+    std::atomic<int> midiChannelFilter_{0}; // 0 = Omni; 1..16 = one-based MIDI channel
     std::atomic<int> hostSampleRateDisplay_{44100};
     std::atomic<int> activeNoteCount_{0};
     std::atomic<uint32_t> lastMidiEvent_{0}; // status:data1:data2 in bits 16..0

@@ -315,6 +315,66 @@ bool runToneQualityTest(std::ofstream& report) {
     return allPassed;
 }
 
+
+bool runMidiChannelFilterTest(const juce::File& bankFile, std::ofstream& report) {
+    PianoSSMProcessor processor;
+    juce::String error;
+    bool ok = processor.loadModelBank(bankFile, error) &&
+              processor.selectModel(pssm::ModelSize::XL, 44100, 2018, error);
+    if (!ok) {
+        std::fprintf(stderr, "MIDI filter setup failed: %s\\n", error.toRawUTF8());
+        return false;
+    }
+    processor.prepareToPlay(44100.0, 256);
+
+    auto process = [&](juce::MidiBuffer& midi) {
+        juce::AudioBuffer<float> audio(2, 256);
+        processor.processBlock(audio, midi);
+    };
+
+    processor.setMidiChannelFilter(2); // one-based channel 2
+    juce::MidiBuffer wrongChannel;
+    wrongChannel.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8) 100), 0);
+    process(wrongChannel);
+    const bool rejectsOtherChannel = processor.getActiveNoteCount() == 0 &&
+                                      processor.getMidiEventCount() == 0;
+
+    juce::MidiBuffer accepted;
+    accepted.addEvent(juce::MidiMessage::noteOn(2, 60, (juce::uint8) 100), 0);
+    process(accepted);
+    const bool acceptsSelectedChannel = processor.getActiveNoteCount() == 1 &&
+                                         processor.getMidiEventCount() == 1;
+
+    juce::MidiBuffer release;
+    release.addEvent(juce::MidiMessage::noteOff(2, 60), 37);
+    process(release);
+    const bool noteOffAccepted = processor.getActiveNoteCount() == 0;
+
+    processor.setMidiChannelFilter(0); // Omni
+    juce::MidiBuffer omni;
+    omni.addEvent(juce::MidiMessage::noteOn(16, 72, (juce::uint8) 88), 19);
+    process(omni);
+    const bool omniAcceptsChannel16 = processor.getActiveNoteCount() == 1;
+
+    juce::MidiBuffer allNotesOff;
+    allNotesOff.addEvent(juce::MidiMessage::controllerEvent(16, 123, 0), 0);
+    process(allNotesOff);
+    const bool allNotesOffAccepted = processor.getActiveNoteCount() == 0;
+
+    ok &= rejectsOtherChannel && acceptsSelectedChannel && noteOffAccepted &&
+          omniAcceptsChannel16 && allNotesOffAccepted;
+    std::printf("[%s] MIDI channel filter / Omni / channel-16 / note-off / CC123\\n",
+                ok ? "PASS" : "FAIL");
+    report << "{\\"test\\":\\"midi_channel_filter\\",\\"rejects_other_channel\\":"
+           << (rejectsOtherChannel ? "true" : "false")
+           << ",\\"accepts_selected_channel\\":" << (acceptsSelectedChannel ? "true" : "false")
+           << ",\\"note_off\\":" << (noteOffAccepted ? "true" : "false")
+           << ",\\"omni_channel16\\":" << (omniAcceptsChannel16 ? "true" : "false")
+           << ",\\"cc123\\":" << (allNotesOffAccepted ? "true" : "false")
+           << ",\\"passed\\":" << (ok ? "true" : "false") << "}\\n";
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -352,6 +412,7 @@ int main(int argc, char** argv) {
         ok &= runCase(bankFile, pssm::ModelSize::XL, blockSize, outputDir, report);
     }
     ok &= runToneQualityTest(report);
+    ok &= runMidiChannelFilterTest(bankFile, report);
 
     report.close();
     std::printf("%s: host 44.1 kHz -> 48 kHz processor integration\n", ok ? "PASS" : "FAIL");

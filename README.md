@@ -64,6 +64,10 @@ tools/             Model conversion, bank packaging and reference generation
 .github/workflows/ Windows/MSVC builds, model conversion, tests and release packaging
 ```
 
+## Modern editor and MIDI input
+
+The JUCE editor uses a wide dB master fader, dedicated model and MIDI-channel controls, live diagnostics, and a full-range A0–C8 on-screen keyboard. MIDI 1.0 channel-voice input supports OMNI or a selected channel, per-channel note/pedal state, 14-bit channel volume/expression, and parsed pressure, pitch-bend and program messages. See [MIDI input and performance compatibility](docs/MIDI_COMPATIBILITY.md) for supported behaviour and model limitations; parsed messages are not necessarily audible controls.
+
 ## Licence
 
 - Engine source: licence not yet chosen by the original author (see `NOTICE.md`)
