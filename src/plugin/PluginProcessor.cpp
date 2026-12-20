@@ -12,9 +12,6 @@
 namespace {
 constexpr int kMaxSourceRatio = 8;
 
-namespace {
-constexpr int kMaxSourceRatio = 8;
-
 int calculateResamplerLatencySamples(int sourceRate, double hostRate) noexcept {
     if (sourceRate <= 0 || hostRate <= 0.0 || !std::isfinite(hostRate))
         return 0;
