@@ -626,8 +626,8 @@ static void testIdleConvergence(const Model& model, Kernel kind) {
         finite &= std::isfinite(value);
         windows[std::min(seconds - 1, i / model.sampleRate)].add(value);
     }
+
     std::string detail;
-    std::string json = "[";
     double maxWindowRms = 0.0;
     double maxWindowPeak = 0.0;
     for (int s = 0; s < seconds; ++s) {
@@ -636,16 +636,11 @@ static void testIdleConvergence(const Model& model, Kernel kind) {
         detail += fmt("%s%ds: rms=%.9g peak=%.9g mean=%.9g",
                       s ? " | " : "", s, windows[s].rms(),
                       windows[s].peak, windows[s].mean());
-        json += fmt("%s{\\"second\\":%d,\\"rms\\":%.12g,\\"peak\\":%.12g,\\"mean\\":%.12g}",
-                    s ? "," : "", s, windows[s].rms(),
-                    windows[s].peak, windows[s].mean());
     }
-    json += "]";
     const bool quiet = maxWindowRms < 1.0e-5 && maxWindowPeak < 1.0e-4;
     record("audio.idle_convergence " + model.name, finite && quiet,
            detail + fmt(" | maxRms=%.9g maxPeak=%.9g quiet=%d",
                         maxWindowRms, maxWindowPeak, quiet ? 1 : 0));
-    g_json += fmt("\\"idle_convergence_%s\\":%s,", model.name.c_str(), json.c_str());
 }
 
 static void testReleaseTail(const Model& model, Kernel kind) {
