@@ -60,7 +60,7 @@ For a key played on more than one MIDI channel, the model has one input lane for
 
 The current MIDI layer follows the recommended default mapping for Channel Volume (CC7=100) and Expression (CC11=127), combining MSB/LSB pairs and applying their square-law amplitude curves. See the [MIDI 1.0 Control Change table](https://midi.org/midi-1-0-control-change-messages) and the [MIDI-CI Default Control Change Mapping Profile](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf) for the controller names/defaults and recommended response curves.
 
-The current Piano-SSM model takes 88 key activations/velocities as its input. It does not expose separate synthesis controls for arbitrary controller data. The following MIDI data is parsed for compatibility/diagnostics but is **not yet rendered as an audio effect**:
+The current Piano-SSM model takes 88 key activations/velocities as its input. The MIDI snapshot intentionally supplies the note velocity without multiplying in CC7/CC11, preserving the learned velocity-to-timbre mapping. It does not expose separate synthesis controls for arbitrary controller data. The following MIDI data is parsed for compatibility/diagnostics but is **not yet rendered as an audio effect**:
 
 - Pitch Bend / per-note pitch bend and MPE pitch dimensions
 - Channel Pressure and Polyphonic Key Pressure as timbral modulation
