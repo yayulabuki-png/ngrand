@@ -80,7 +80,7 @@ static std::vector<std::string> listFiles(const std::string& dir, const std::str
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((dir + "\\*" + ext).c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
-        do { out.push_back(dir + "\\" + fd.cFileName); } while (FindNextFileA(h, &fd));
+        do { out.push_back(dir + "\" + fd.cFileName); } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
 #else
@@ -558,9 +558,9 @@ static void testIdleOutput(const Model& model, Kernel kind) {
         windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak, finite ? 1 : 0);
     record("audio.idle_output " + model.name, ok, detail);
     g_json += fmt(
-        "\\"idle_%s\\":{\\"rms_0_1s\\":%.12g,\\"peak_0_1s\\":%.12g,\\"mean_0_1s\\":%.12g,"
-        "\\"diff_rms_0_1s\\":%.12g,\\"rms_1_2s\\":%.12g,\\"peak_1_2s\\":%.12g,"
-        "\\"rms_2_3s\\":%.12g,\\"peak_2_3s\\":%.12g},",
+        "\"idle_%s\":{\"rms_0_1s\":%.12g,\"peak_0_1s\":%.12g,\"mean_0_1s\":%.12g,"
+        "\"diff_rms_0_1s\":%.12g,\"rms_1_2s\":%.12g,\"peak_1_2s\":%.12g,"
+        "\"rms_2_3s\":%.12g,\"peak_2_3s\":%.12g},",
         model.name.c_str(), windows[0].rms(), windows[0].peak, windows[0].mean(),
         windows[0].diffRms(), windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak);
 }
@@ -595,8 +595,8 @@ static void testReleaseTail(const Model& model, Kernel kind) {
         windows[0].peak, windows[1].peak, windows[2].peak, windows[3].peak, finite ? 1 : 0);
     record("audio.release_tail " + model.name, finite, detail);
     g_json += fmt(
-        "\\"release_%s\\":{\\"rms_0_1s\\":%.12g,\\"rms_1_2s\\":%.12g,"
-        "\\"rms_2_3s\\":%.12g,\\"rms_3_4s\\":%.12g},",
+        "\"release_%s\":{\"rms_0_1s\":%.12g,\"rms_1_2s\":%.12g,"
+        "\"rms_2_3s\":%.12g,\"rms_3_4s\":%.12g},",
         model.name.c_str(), windows[0].rms(), windows[1].rms(), windows[2].rms(), windows[3].rms());
 }
 
