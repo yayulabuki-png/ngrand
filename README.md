@@ -83,3 +83,7 @@ python tools/pack_model_bank.py --models build/models \
 ```
 
 The UI can present the three model sizes (S / L / XL), the three engine sample rates (16 / 24 / 44.1 kHz), and the ten year heads (2004, 2006, 2008, 2009, 2011, 2013, 2014, 2015, 2017, 2018). These are explicit user choices; no models are blended. The JUCE VST3 and Standalone formats share the same editor. Users can load the single model-bank file, choose model size, engine rate, and year head, then apply the selection. The editor also includes an on-screen keyboard for MIDI audition. The engine-rate stream is resampled to the host/device rate.
+
+## Audio-noise diagnosis and validation
+
+The investigation of the reported L-versus-XL and 44.1-versus-48 kHz sizzling/crackling symptoms is documented in [docs/NOISE_DIAGNOSTICS_AND_VALIDATION.md](docs/NOISE_DIAGNOSTICS_AND_VALIDATION.md). It records the model-reference and idle-state tests, the JUCE host-rate conversion change, failed-test analysis, final Windows CI results, generated diagnostic artifacts, and remaining real-device verification work. The investigation is not marked resolved until user-device audio captures are analysed.
