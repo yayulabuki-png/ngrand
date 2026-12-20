@@ -67,3 +67,14 @@ tools/             Model conversion & verification scripts
 ## Building a larger product
 
 The static library `pssm_core` is intentionally small and has a clean C++ API (`Synth`, `SsmNet`, `MidiState`, `Model`). Link it into a Standalone host or a VST3 / CLAP / AU wrapper. All real-time methods are allocation-free and thread-safe when each instance is used from a single audio thread.
+
+## Continuous integration
+
+The Windows x64/MSVC workflow in `.github/workflows/build.yml` runs on every
+`push`, `pull_request`, and manual `workflow_dispatch`. It pins the two
+upstream repositories, verifies all nine checkpoint hashes, converts the model
+weights, generates PyTorch reference outputs, builds Release with MSVC 2022,
+checks the compiled AVX2/FMA3 and scalar machine code, and runs the engine tests.
+The generated reports and disassembly logs are published as the
+`engine-results` workflow artifact. Model weights are not committed or uploaded
+as workflow artifacts.
