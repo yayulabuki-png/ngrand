@@ -1,0 +1,267 @@
+// Offline integration test for the complete JUCE processor path.
+// It compares host 48 kHz rendering against the same 44.1 kHz model output
+// passed through JUCE's LagrangeInterpolator, with no audio device involved.
+#include "PluginProcessor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Stats {
+    double maxAbs = 0.0;
+    double errorSq = 0.0;
+    double referenceSq = 0.0;
+    double outputSq = 0.0;
+
+    void add(float actual, float expected) {
+        const double error = std::fabs(static_cast<double>(actual) - expected);
+        maxAbs = std::max(maxAbs, error);
+        errorSq += error * error;
+        referenceSq += static_cast<double>(expected) * expected;
+        outputSq += static_cast<double>(actual) * actual;
+    }
+
+    double errorRms(size_t count) const {
+        return count ? std::sqrt(errorSq / static_cast<double>(count)) : 0.0;
+    }
+    double referenceRms(size_t count) const {
+        return count ? std::sqrt(referenceSq / static_cast<double>(count)) : 0.0;
+    }
+    double relativeRms(size_t count) const {
+        const double r = referenceRms(count);
+        return r > 0.0 ? errorRms(count) / r : errorRms(count);
+    }
+    double outputRms(size_t count) const {
+        return count ? std::sqrt(outputSq / static_cast<double>(count)) : 0.0;
+    }
+};
+
+bool writeFloatWav(const juce::File& file, const std::vector<float>& samples, int sampleRate) {
+    if (samples.empty() || sampleRate <= 0)
+        return false;
+
+    juce::FileOutputStream stream(file);
+    if (!stream.openedOk())
+        return false;
+
+    const uint32_t dataBytes = static_cast<uint32_t>(samples.size() * sizeof(float));
+    auto put16 = [&stream](uint16_t value) {
+        const uint8_t bytes[2] = {
+            static_cast<uint8_t>(value & 0xffu),
+            static_cast<uint8_t>((value >> 8) & 0xffu)
+        };
+        stream.write(bytes, sizeof(bytes));
+    };
+    auto put32 = [&stream](uint32_t value) {
+        const uint8_t bytes[4] = {
+            static_cast<uint8_t>(value & 0xffu),
+            static_cast<uint8_t>((value >> 8) & 0xffu),
+            static_cast<uint8_t>((value >> 16) & 0xffu),
+            static_cast<uint8_t>((value >> 24) & 0xffu)
+        };
+        stream.write(bytes, sizeof(bytes));
+    };
+
+    stream.write("RIFF", 4);
+    put32(36u + dataBytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    put32(16u);
+    put16(3u);   // IEEE float
+    put16(1u);   // mono
+    put32(static_cast<uint32_t>(sampleRate));
+    put32(static_cast<uint32_t>(sampleRate) * sizeof(float));
+    put16(sizeof(float));
+    put16(32u);
+    stream.write("data", 4);
+    put32(dataBytes);
+    stream.write(samples.data(), static_cast<int>(dataBytes));
+    return stream.getStatus().wasOk();
+}
+
+bool renderProcessor(const juce::File& bankFile,
+                     pssm::ModelSize size,
+                     int hostRate,
+                     int blockSize,
+                     std::vector<float>& output,
+                     uint64_t& resamplerResets,
+                     uint64_t& droppedMidi,
+                     std::string& error) {
+    constexpr int note = 60;                 // C4
+    constexpr int velocity = 100;
+    constexpr int sourceDuration = 22050;    // 0.5 sec at 44.1 kHz
+    constexpr int noteOffSource = 11025;     // 0.25 sec at 44.1 kHz
+    const int totalSamples = hostRate == 44100 ? sourceDuration : 24000;
+    const int noteOffHost = hostRate == 44100 ? noteOffSource : 12000;
+
+    PianoSSMProcessor processor;
+    juce::String loadError;
+    if (!processor.loadModelBank(bankFile, loadError)) {
+        error = "loadModelBank: " + loadError.toStdString();
+        return false;
+    }
+    if (!processor.selectModel(size, 44100, 2018, loadError)) {
+        error = "selectModel: " + loadError.toStdString();
+        return false;
+    }
+
+    processor.setMasterGain(1.0f);
+    processor.prepareToPlay(static_cast<double>(hostRate), blockSize);
+    output.assign(static_cast<size_t>(totalSamples), 0.0f);
+
+    for (int blockStart = 0; blockStart < totalSamples;) {
+        const int count = std::min(blockSize, totalSamples - blockStart);
+        juce::AudioBuffer<float> audio(2, count);
+        juce::MidiBuffer midi;
+
+        if (blockStart == 0)
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity)), 0);
+
+        if (noteOffHost >= blockStart && noteOffHost < blockStart + count)
+            midi.addEvent(juce::MidiMessage::noteOff(1, note), noteOffHost - blockStart);
+
+        processor.processBlock(audio, midi);
+        const float* rendered = audio.getReadPointer(0);
+        std::copy_n(rendered, count, output.data() + blockStart);
+        blockStart += count;
+    }
+
+    resamplerResets = processor.getResamplerResetCount();
+    droppedMidi = processor.getDroppedMidiEventCount();
+    if (processor.getMidiEventCount() != 2) {
+        error = "expected exactly two MIDI events, got " +
+                std::to_string(processor.getMidiEventCount());
+        return false;
+    }
+    if (processor.getActiveNoteCount() != 0) {
+        error = "note remained active after note-off";
+        return false;
+    }
+    return true;
+}
+
+bool runCase(const juce::File& bankFile,
+             pssm::ModelSize size,
+             int blockSize,
+             const juce::File& outputDir,
+             std::ofstream& report) {
+    std::vector<float> source441;
+    std::vector<float> actual480;
+    uint64_t resets441 = 0, dropped441 = 0, resets480 = 0, dropped480 = 0;
+    std::string error;
+
+    if (!renderProcessor(bankFile, size, 44100, blockSize, source441,
+                         resets441, dropped441, error)) {
+        std::fprintf(stderr, "FAIL %s block=%d host=44100: %s\n",
+                     pssm::modelSizeName(size), blockSize, error.c_str());
+        return false;
+    }
+    if (!renderProcessor(bankFile, size, 48000, blockSize, actual480,
+                         resets480, dropped480, error)) {
+        std::fprintf(stderr, "FAIL %s block=%d host=48000: %s\n",
+                     pssm::modelSizeName(size), blockSize, error.c_str());
+        return false;
+    }
+
+    std::vector<float> expected480(actual480.size(), 0.0f);
+    juce::LagrangeInterpolator referenceResampler;
+    const int consumed = referenceResampler.process(
+        44100.0 / 48000.0, source441.data(), expected480.data(),
+        static_cast<int>(expected480.size()));
+
+    Stats stats;
+    bool finite = true;
+    for (size_t i = 0; i < actual480.size(); ++i) {
+        finite &= std::isfinite(actual480[i]) && std::isfinite(expected480[i]);
+        stats.add(actual480[i], expected480[i]);
+    }
+
+    const size_t count = actual480.size();
+    const bool countersOk = resets441 == 0 && dropped441 == 0 &&
+                            resets480 == 0 && dropped480 == 0;
+    const bool sampleCountOk = consumed == static_cast<int>(source441.size());
+    // The two paths use the same float samples and same JUCE interpolator. A small
+    // tolerance allows compiler-level differences, but a phase jump must fail clearly.
+    const bool audioOk = finite && stats.maxAbs < 2.0e-6 && stats.relativeRms(count) < 2.0e-5;
+    const bool ok = countersOk && sampleCountOk && audioOk;
+
+    const juce::String sizeName(pssm::modelSizeName(size));
+    const juce::String stem = "host48_" + sizeName + "_block" + juce::String(blockSize);
+    const bool wavsOk =
+        writeFloatWav(outputDir.getChildFile(stem + "_host441.wav"), source441, 44100) &&
+        writeFloatWav(outputDir.getChildFile(stem + "_host480.wav"), actual480, 48000) &&
+        writeFloatWav(outputDir.getChildFile(stem + "_expected480.wav"), expected480, 48000);
+
+    std::printf("[%s] %s block=%d consumed=%d/%zu maxDiff=%.3e relRms=%.3e "
+                "outRms=%.6g resets=%llu dropped=%llu wavs=%s\n",
+                ok && wavsOk ? "PASS" : "FAIL", sizeName.toRawUTF8(), blockSize,
+                consumed, source441.size(), stats.maxAbs, stats.relativeRms(count),
+                stats.outputRms(count),
+                static_cast<unsigned long long>(resets480),
+                static_cast<unsigned long long>(dropped480), wavsOk ? "saved" : "write-error");
+
+    report << "{\"size\":\"" << sizeName << "\",\"block_size\":" << blockSize
+           << ",\"source_samples\":" << source441.size()
+           << ",\"host_samples\":" << actual480.size()
+           << ",\"resampler_consumed\":" << consumed
+           << ",\"max_abs_error\":" << stats.maxAbs
+           << ",\"relative_rms_error\":" << stats.relativeRms(count)
+           << ",\"output_rms\":" << stats.outputRms(count)
+           << ",\"resets_441\":" << resets441
+           << ",\"resets_480\":" << resets480
+           << ",\"dropped_midi_441\":" << dropped441
+           << ",\"dropped_midi_480\":" << dropped480
+           << ",\"finite\":" << (finite ? "true" : "false")
+           << ",\"wavs_saved\":" << (wavsOk ? "true" : "false")
+           << ",\"passed\":" << (ok && wavsOk ? "true" : "false") << "}\n";
+
+    return ok && wavsOk;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: pssm_host_tests <PianoSSM_Bank.pssmb> [output-directory]\n");
+        return 2;
+    }
+
+    const juce::File bankFile(argv[1]);
+    if (!bankFile.existsAsFile()) {
+        std::fprintf(stderr, "model bank not found: %s\n", argv[1]);
+        return 2;
+    }
+
+    const juce::File outputDir = argc >= 3
+        ? juce::File(argv[2])
+        : juce::File::getCurrentWorkingDirectory().getChildFile("host_diagnostics");
+    if (!outputDir.createDirectory()) {
+        std::fprintf(stderr, "cannot create output directory: %s\n",
+                     outputDir.getFullPathName().toRawUTF8());
+        return 2;
+    }
+
+    const juce::File reportFile = outputDir.getChildFile("host_resampler_report.jsonl");
+    std::ofstream report(reportFile.getFullPathName().toStdString(), std::ios::trunc);
+    if (!report) {
+        std::fprintf(stderr, "cannot write report: %s\n",
+                     reportFile.getFullPathName().toRawUTF8());
+        return 2;
+    }
+
+    bool ok = true;
+    for (const int blockSize : {2560, 1537}) {
+        ok &= runCase(bankFile, pssm::ModelSize::L, blockSize, outputDir, report);
+        ok &= runCase(bankFile, pssm::ModelSize::XL, blockSize, outputDir, report);
+    }
+
+    report.close();
+    std::printf("%s: host 44.1 kHz -> 48 kHz processor integration\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
