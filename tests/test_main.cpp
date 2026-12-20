@@ -146,7 +146,7 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
 static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
 static void testReleaseTail(const Model& model, Kernel kind);
 
-// ---- tests ---------------------------------------------------------------------------------------
+static void testIdleConvergence(const Model& model, Kernel kind);\n\n// ---- tests ---------------------------------------------------------------------------------------
 static void testCpu() {
     const CpuFeatures& f = cpuFeatures();
     record("cpu.detect", true, fmt("vendor=%s brand=%s AVX=%d AVX2=%d FMA3=%d OSXSAVE=%d OSAVX=%d usable=%d",
@@ -605,6 +605,40 @@ static void testIdleOutput(const Model& model, Kernel kind, const std::string& g
         referenceRms, errorRms, maxError, referenceMatches ? "true" : "false");
 }
 
+
+static void testIdleConvergence(const Model& model, Kernel kind) {
+    Synth synth;
+    if (!synth.prepare(&model, kind)) {
+        record("audio.idle_convergence " + model.name, false, "synth prepare failed");
+        return;
+    }
+    constexpr int seconds = 15;
+    const int total = model.sampleRate * seconds;
+    std::vector<float> output(static_cast<size_t>(total));
+    synth.process(output.data(), total, nullptr, 0);
+
+    AudioWindowStats windows[seconds];
+    bool finite = true;
+    for (int i = 0; i < total; ++i) {
+        const float value = output[static_cast<size_t>(i)];
+        finite &= std::isfinite(value);
+        windows[std::min(seconds - 1, i / model.sampleRate)].add(value);
+    }
+    std::string detail;
+    std::string json = "[";
+    for (int s = 0; s < seconds; ++s) {
+        detail += fmt("%s%ds: rms=%.9g peak=%.9g mean=%.9g",
+                      s ? " | " : "", s, windows[s].rms(),
+                      windows[s].peak, windows[s].mean());
+        json += fmt("%s{\\"second\\":%d,\\"rms\\":%.12g,\\"peak\\":%.12g,\\"mean\\":%.12g}",
+                    s ? "," : "", s, windows[s].rms(),
+                    windows[s].peak, windows[s].mean());
+    }
+    json += "]";
+    record("audio.idle_convergence " + model.name, finite, detail);
+    g_json += fmt("\\"idle_convergence_%s\\":%s,", model.name.c_str(), json.c_str());
+}
+
 static void testReleaseTail(const Model& model, Kernel kind) {
     Synth synth;
     if (!synth.prepare(&model, kind)) {
@@ -736,6 +770,7 @@ int main(int argc, char** argv) {
             testRealtimeSafety(xl, best);
             testNotSilent(xl, best);
             testReleaseTail(xl, best);
+            testIdleConvergence(xl, best);
             testSynthEventOffsets(xl, best);
             testDenormals(xl, best);
             testTiming(xl, best);
