@@ -360,6 +360,7 @@ void PianoSSMEditor::refreshLcd() {
     const float peakDb = peak > 1.0e-6f ? 20.0f * std::log10(peak) : -90.0f;
     const auto peakText = juce::String(peakDb, 1);
     const auto loadText = juce::String(processor_.getRealtimeLoadPercent(), 1);
+    const auto latency = processor_.getLatencySamples();
     const auto late = processor_.getRealtimeLateCount();
     const auto resamplerResets = processor_.getResamplerResetCount();
     const auto dropped = processor_.getDroppedMidiEventCount();
@@ -367,7 +368,8 @@ void PianoSSMEditor::refreshLcd() {
     lcd_.setLines("PSSM " + juce::String(ready ? "READY" : "NO BANK") +
                       " H" + rateText(hostRate) + " E" + rateText(engineRate),
                   midiLine,
-                  "PEAK " + peakText + "dB  RT " + loadText + "%",
+                  "PEAK " + peakText + "dB  RT " + loadText +
+                      "%  LAT " + juce::String(latency),
                   "LATE " + juce::String(static_cast<int64_t>(late)) +
                       "  RS " + juce::String(static_cast<int64_t>(resamplerResets)) +
                       "  DROP " + juce::String(static_cast<int64_t>(dropped)));
