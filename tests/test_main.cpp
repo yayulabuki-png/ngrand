@@ -146,7 +146,9 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
 static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
 static void testReleaseTail(const Model& model, Kernel kind);
 
-static void testIdleConvergence(const Model& model, Kernel kind);\n\n// ---- tests ---------------------------------------------------------------------------------------
+static void testIdleConvergence(const Model& model, Kernel kind);
+
+// ---- tests ---------------------------------------------------------------------------------------
 static void testCpu() {
     const CpuFeatures& f = cpuFeatures();
     record("cpu.detect", true, fmt("vendor=%s brand=%s AVX=%d AVX2=%d FMA3=%d OSXSAVE=%d OSAVX=%d usable=%d",
