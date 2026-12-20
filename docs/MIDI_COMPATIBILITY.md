@@ -83,3 +83,10 @@ The engine test suite now covers:
 The JUCE host integration test additionally exercises the actual processor's channel filter, OMNI mode, channel 16 input, note-off and CC123 processing without requiring an audio device.
 
 Passing these tests validates message/state processing and timing in the tested paths. It does not prove compatibility with every controller, MPE implementation, System Exclusive device, MIDI 2.0 host, or every DAW/driver combination.
+
+## 6. Build correction log
+
+The first Windows build attempt for the redesigned UI/MIDI branch reached the C++ compile stage and exposed a malformed escape sequence in the JSON/diagnostic string literals added to `tests/host_test.cpp`. This was a test-source formatting issue; MSVC reported the invalid string literal suffixes and illegal escape sequences at the host-test report lines. The literals were corrected to standard C++ escaped quotes and newline sequences in commit `d904d69451401b0f9fbf1e09663d4eab89bb9009`.
+
+The preceding build log also showed that the editor and MIDI source files were being compiled, with deprecation/conversion warnings but no reported fatal diagnostic in those translation units before the host-test compile failure stopped the build. The corrected revision still requires a fresh Windows CI run; do not infer a successful build from the earlier attempt.
+
