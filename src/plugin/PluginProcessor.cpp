@@ -12,6 +12,20 @@
 namespace {
 constexpr int kMaxSourceRatio = 8;
 
+namespace {
+constexpr int kMaxSourceRatio = 8;
+
+int calculateResamplerLatencySamples(int sourceRate, double hostRate) noexcept {
+    if (sourceRate <= 0 || hostRate <= 0.0 || !std::isfinite(hostRate))
+        return 0;
+    const double speedRatio = static_cast<double>(sourceRate) / hostRate;
+    if (!std::isfinite(speedRatio) || speedRatio <= 0.0 ||
+        std::abs(speedRatio - 1.0) < 1.0e-12)
+        return 0;
+    return juce::jmax(0, static_cast<int>(std::lround(
+        juce::WindowedSincInterpolator::getBaseLatency() / speedRatio)));
+}
+
 struct RealtimeMeter {
     RealtimeMeter(std::atomic<float>& loadValue,
                   std::atomic<uint64_t>& lateCount,
@@ -63,6 +77,9 @@ void PianoSSMProcessor::prepareToPlay(double sampleRate, int samplesPerBlockExpe
         slots_[static_cast<size_t>(active)].resampler.reset();
         slots_[static_cast<size_t>(active)].resamplePosition = 1.0;
     }
+    const int sourceRate = active >= 0
+        ? slots_[static_cast<size_t>(active)].model.sampleRate : 0;
+    setLatencySamples(calculateResamplerLatencySamples(sourceRate, hostSampleRate_));
 }
 
 void PianoSSMProcessor::releaseResources() {
@@ -342,6 +359,7 @@ bool PianoSSMProcessor::selectModel(pssm::ModelSize size, int sampleRate, uint32
     slot.resamplePosition = 1.0;
 
     activeSlot_.store(target, std::memory_order_release);
+    setLatencySamples(calculateResamplerLatencySamples(sampleRate, hostSampleRate_));
     selectedSize_.store(static_cast<int>(size), std::memory_order_relaxed);
     selectedSampleRate_.store(sampleRate, std::memory_order_relaxed);
     selectedYear_.store(year, std::memory_order_relaxed);
