@@ -28,8 +28,8 @@ void MidiState::resetControllers(Channel& c, bool keepDown) noexcept {
     c.softOn = false;
     c.channelPressure = 0;
     c.pitchBend = 8192;
-    c.volume14 = 16383;
-    c.expression14 = 16383;
+    c.volume14 = kDefaultChannelVolume14;
+    c.expression14 = kDefaultExpression14;
     if (!keepDown) c.program = 0;
 }
 
@@ -68,6 +68,8 @@ void MidiState::controlChange(int chIn, int cc, int value) {
     value = std::max(0, std::min(value, 127));
 
     switch (cc) {
+        case 0:  c.bank14 = combine14(static_cast<uint8_t>(value), static_cast<uint8_t>(c.bank14 & 0x7f)); break;
+        case 32: c.bank14 = combine14(static_cast<uint8_t>(c.bank14 >> 7), static_cast<uint8_t>(value)); break;
         case 7:  c.volume14 = combine14(static_cast<uint8_t>(value), static_cast<uint8_t>(c.volume14 & 0x7f)); break;
         case 39: c.volume14 = combine14(static_cast<uint8_t>(c.volume14 >> 7), static_cast<uint8_t>(value)); break;
         case 11: c.expression14 = combine14(static_cast<uint8_t>(value), static_cast<uint8_t>(c.expression14 & 0x7f)); break;
@@ -142,8 +144,10 @@ void MidiState::snapshot(float* u88) const {
         float best = 0.0f;
         for (const auto& c : ch_) {
             if (!(c.down[note] || c.held[note] || c.latched[note])) continue;
-            const float level = static_cast<float>(c.volume14) / 16383.0f *
-                                static_cast<float>(c.expression14) / 16383.0f;
+            const float volume = static_cast<float>(c.volume14) / 16383.0f;
+            const float expression = static_cast<float>(c.expression14) / 16383.0f;
+            // MIDI's recommended Channel Volume / Expression response is square-law.
+            const float level = volume * volume * expression * expression;
             best = std::max(best, c.vel[note] * level);
         }
         u88[k] = best;

@@ -34,8 +34,9 @@ All 16 MIDI channels have independent key and pedal state. The plug-in supports 
 
 ### Implemented Control Changes
 
-- **CC7 / CC39 — Channel Volume, 14-bit:** MSB and LSB are combined to a normalized 14-bit level. The active key's model-input velocity is scaled by that channel level.
-- **CC11 / CC43 — Expression, 14-bit:** Combined in the same way and multiplied with channel volume.
+- **CC0 / CC32 — Bank Select, 14-bit:** MSB and LSB are combined and retained per channel for the following Program Change. The current plug-in does not map banks to separate model banks automatically.
+- **CC7 / CC39 — Channel Volume, 14-bit:** MSB and LSB are combined. The default is CC7=100 with LSB=127; the recommended square-law response is applied to model-input velocity.
+- **CC11 / CC43 — Expression, 14-bit:** MSB and LSB are combined, with the recommended square-law response applied independently from Channel Volume.
 - **CC64 — Sustain:** Threshold 64. Released keys remain active until pedal-up.
 - **CC66 — Sostenuto:** Latches only keys that are physically down when the pedal transitions from off to on.
 - **CC67 — Soft pedal:** Applies the model's current soft-pedal velocity factor to notes struck while active.
@@ -56,6 +57,8 @@ For a key played on more than one MIDI channel, the model has one input lane for
 - The existing event-capacity limit remains 4096 events per internal processing segment. Excess events increment the visible dropped-event counter instead of writing beyond the fixed buffer.
 
 ## 4. Explicit model limitations
+
+The current MIDI layer follows the recommended default mapping for Channel Volume (CC7=100) and Expression (CC11=127), combining MSB/LSB pairs and applying their square-law amplitude curves. See the [MIDI 1.0 Control Change table](https://midi.org/midi-1-0-control-change-messages) and the [MIDI-CI Default Control Change Mapping Profile](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf) for the controller names/defaults and recommended response curves.
 
 The current Piano-SSM model takes 88 key activations/velocities as its input. It does not expose separate synthesis controls for arbitrary controller data. The following MIDI data is parsed for compatibility/diagnostics but is **not yet rendered as an audio effect**:
 

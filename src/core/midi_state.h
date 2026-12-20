@@ -12,6 +12,8 @@ class MidiState {
 public:
     static constexpr int kChannels = 16;
     static constexpr float kSoftScale = 0.8f;
+    static constexpr uint16_t kDefaultChannelVolume14 = static_cast<uint16_t>((100u << 7) | 127u);
+    static constexpr uint16_t kDefaultExpression14 = 16383u;
 
     MidiState() { reset(); }
 
@@ -34,6 +36,7 @@ public:
     uint8_t channelPressure(int ch) const { return ch_[ch & 15].channelPressure; }
     uint8_t polyPressure(int ch, int note) const { return ch_[ch & 15].polyPressure[note & 127]; }
     uint8_t program(int ch) const { return ch_[ch & 15].program; }
+    uint16_t bankSelect(int ch) const { return ch_[ch & 15].bank14; }
     uint16_t channelVolume(int ch) const { return ch_[ch & 15].volume14; }
     uint16_t channelExpression(int ch) const { return ch_[ch & 15].expression14; }
 
@@ -46,9 +49,10 @@ private:
         uint8_t polyPressure[128]{};
         uint8_t channelPressure = 0;
         uint8_t program = 0;
+        uint16_t bank14 = 0;
         uint16_t pitchBend = 8192;
-        uint16_t volume14 = 16383;      // neutral until host sends CC7/39
-        uint16_t expression14 = 16383;  // neutral until host sends CC11/43
+        uint16_t volume14 = kDefaultChannelVolume14; // MIDI default CC7=100, LSB=127
+        uint16_t expression14 = kDefaultExpression14; // MIDI default CC11=127
         bool sustainOn = false;
         bool sostenutoOn = false;
         bool softOn = false;

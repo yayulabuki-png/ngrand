@@ -423,7 +423,8 @@ static void testMidi() {
     s.handleMessage(0xb0, 39, 0);  // channel volume LSB
     s.handleMessage(0xb0, 11, 64); // expression MSB
     s.handleMessage(0xb0, 43, 0);  // expression LSB
-    const float expectedScaled = (100.f / 127.f) * (8192.f / 16383.f) * (8192.f / 16383.f);
+    const float halfVolume = 8192.f / 16383.f;
+    const float expectedScaled = (100.f / 127.f) * halfVolume * halfVolume * halfVolume * halfVolume;
     ok = std::fabs(val(60) - expectedScaled) < 1e-6f;
     s.handleMessage(0xb0, 7, 127); s.handleMessage(0xb0, 39, 127);
     s.handleMessage(0xb0, 11, 127); s.handleMessage(0xb0, 43, 127);
@@ -454,7 +455,8 @@ static void testMidi() {
     ok = s.keyDown(0, 70) && val(70) > 0.f && !s.sustainPedal(0) &&
          !s.sostenutoPedal(0) && !s.softPedal(0);
     s.controlChange(0, 121, 0);
-    ok &= s.channelVolume(0) == 16383 && s.channelExpression(0) == 16383;
+    ok &= s.channelVolume(0) == MidiState::kDefaultChannelVolume14 &&
+          s.channelExpression(0) == MidiState::kDefaultExpression14;
     record("midi.reset_controllers", ok,
            "CC121 resets controller values and pedals without releasing physically held keys");
 
@@ -463,6 +465,8 @@ static void testMidi() {
     ok &= s.handleMessage(0xa0, 60, 77) && s.polyPressure(0, 60) == 77;
     ok &= s.handleMessage(0xd0, 88, 0) && s.channelPressure(0) == 88;
     ok &= s.handleMessage(0xe0, 0, 96) && s.pitchBend(0) == (96u << 7);
+    ok &= s.handleMessage(0xb0, 0, 2) && s.handleMessage(0xb0, 32, 3) &&
+          s.bankSelect(0) == ((2u << 7) | 3u);
     ok &= s.handleMessage(0xc0, 12, 0) && s.program(0) == 12;
     ok &= !s.handleMessage(0xf8, 0, 0) && !s.handleMessage(0xf0, 0, 0);
     record("midi.channel_voice", ok,
