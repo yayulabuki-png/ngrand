@@ -231,6 +231,73 @@ bool runCase(const juce::File& bankFile,
     return ok && wavsOk;
 }
 
+
+bool runToneQualityTest(std::ofstream& report) {
+    constexpr int sourceRate = 44100;
+    constexpr int hostRate = 48000;
+    constexpr int sourceCount = sourceRate;
+    constexpr int hostCount = hostRate;
+    constexpr double speedRatio = static_cast<double>(sourceRate) / hostRate;
+    constexpr double twoPi = 6.28318530717958647692;
+    constexpr int compareStart = 512;
+    constexpr int compareEnd = hostCount - 512;
+    const double cyclesPerSample[] = {0.15, 0.20, 0.30, 0.40};
+
+    std::vector<float> source(sourceCount);
+    std::vector<float> lagrangeOutput(hostCount);
+    std::vector<float> sincOutput(hostCount);
+    bool allPassed = true;
+
+    for (const double cycles : cyclesPerSample) {
+        for (int i = 0; i < sourceCount; ++i)
+            source[static_cast<size_t>(i)] =
+                static_cast<float>(std::sin(twoPi * cycles * static_cast<double>(i)));
+
+        juce::LagrangeInterpolator lagrange;
+        juce::WindowedSincInterpolator sinc;
+        const int lagrangeConsumed = lagrange.process(
+            speedRatio, source.data(), lagrangeOutput.data(), hostCount);
+        const int sincConsumed = sinc.process(
+            speedRatio, source.data(), sincOutput.data(), hostCount);
+
+        Stats lagrangeStats;
+        Stats sincStats;
+        for (int i = compareStart; i < compareEnd; ++i) {
+            const double lagrangeTime = static_cast<double>(i) * speedRatio -
+                                        juce::LagrangeInterpolator::getBaseLatency();
+            const double sincTime = static_cast<double>(i) * speedRatio -
+                                    juce::WindowedSincInterpolator::getBaseLatency();
+            const float lagrangeExpected = static_cast<float>(
+                std::sin(twoPi * cycles * lagrangeTime));
+            const float sincExpected = static_cast<float>(
+                std::sin(twoPi * cycles * sincTime));
+            lagrangeStats.add(lagrangeOutput[static_cast<size_t>(i)], lagrangeExpected);
+            sincStats.add(sincOutput[static_cast<size_t>(i)], sincExpected);
+        }
+
+        const size_t compared = static_cast<size_t>(compareEnd - compareStart);
+        const double frequencyHz = cycles * sourceRate;
+        const bool sampleCountsOk = lagrangeConsumed == sourceCount && sincConsumed == sourceCount;
+        const bool sincOk = sincStats.relativeRms(compared) < 1.0e-3;
+        const bool passed = sampleCountsOk && sincOk;
+        allPassed &= passed;
+
+        std::printf("[%s] tone %.1f Hz lagrangeRelRms=%.3e windowedSincRelRms=%.3e "
+                    "consumed=%d/%d\n",
+                    passed ? "PASS" : "FAIL", frequencyHz,
+                    lagrangeStats.relativeRms(compared), sincStats.relativeRms(compared),
+                    sincConsumed, sourceCount);
+
+        report << "{\"tone_hz\":" << frequencyHz
+               << ",\"lagrange_relative_rms_error\":" << lagrangeStats.relativeRms(compared)
+               << ",\"windowed_sinc_relative_rms_error\":" << sincStats.relativeRms(compared)
+               << ",\"lagrange_consumed\":" << lagrangeConsumed
+               << ",\"windowed_sinc_consumed\":" << sincConsumed
+               << ",\"passed\":" << (passed ? "true" : "false") << "}\n";
+    }
+    return allPassed;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -267,6 +334,7 @@ int main(int argc, char** argv) {
         ok &= runCase(bankFile, pssm::ModelSize::L, blockSize, outputDir, report);
         ok &= runCase(bankFile, pssm::ModelSize::XL, blockSize, outputDir, report);
     }
+    ok &= runToneQualityTest(report);
 
     report.close();
     std::printf("%s: host 44.1 kHz -> 48 kHz processor integration\n", ok ? "PASS" : "FAIL");
