@@ -92,11 +92,6 @@ if(PSSM_BUILD_JUCE_HOSTS)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PSSM_MODEL_BANK}" "$<TARGET_FILE_DIR:PianoSSMPlugin_Standalone>/PianoSSM_Bank.pssmb")
     endif()
-    if(TARGET PianoSSMPlugin_VST3)
-      add_custom_command(TARGET PianoSSMPlugin_VST3 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${PSSM_MODEL_BANK}" "$<TARGET_FILE_DIR:PianoSSMPlugin_VST3>/PianoSSM_Bank.pssmb")
-    endif()
   else()
     message(WARNING "PianoSSM_Bank.pssmb not found at configure time. Products will build, but load the bank with the UI browser.")
   endif()

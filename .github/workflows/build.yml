@@ -130,9 +130,13 @@ jobs:
           Copy-Item $standalone.FullName build/release/Standalone/Piano-SSM.exe -Force
           Copy-Item $vst3.FullName build/release/VST3/Piano-SSM.vst3 -Recurse -Force
           Copy-Item build/PianoSSM_Bank.pssmb build/release/Standalone/PianoSSM_Bank.pssmb -Force
+          Copy-Item NOTICE.md build/release/NOTICE.md -Force
+          Copy-Item NOTICE.md build/release/Standalone/NOTICE.md -Force
+          Copy-Item README.md build/release/README.md -Force
           $resources = Join-Path $vst3.FullName "Contents/Resources"
           New-Item -ItemType Directory -Force $resources | Out-Null
           Copy-Item build/PianoSSM_Bank.pssmb (Join-Path $resources "PianoSSM_Bank.pssmb") -Force
+          Copy-Item NOTICE.md (Join-Path $resources "NOTICE.md") -Force
           Compress-Archive -Path build/release/* -DestinationPath build/PianoSSM-Windows-x64.zip -Force
 
       - name: Upload results
