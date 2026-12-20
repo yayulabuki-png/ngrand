@@ -54,6 +54,7 @@ public:
 
     void setMasterGain(float linearGain) noexcept;
     float getMasterGain() const noexcept { return masterGain_.load(std::memory_order_relaxed); }
+    float getAutoGainLinear() const noexcept { return autoGainLinear_.load(std::memory_order_relaxed); }
     void requestMidiReset() noexcept { midiResetPending_.store(true, std::memory_order_release); }
 
     // Lock-free telemetry snapshots for the editor's LCD. These are written by the audio thread.
@@ -73,6 +74,7 @@ private:
         pssm::Synth synth;
         juce::WindowedSincInterpolator resampler;
         double resamplePosition = 1.0;
+        float outputCalibrationGain = 1.0f;
         std::atomic<unsigned> readers{0};
     };
 
@@ -111,6 +113,7 @@ private:
     std::array<QueuedMidiEvent, kMaxMidiEvents> queuedMidiEvents_{};
 
     std::atomic<float> masterGain_{1.0f};
+    std::atomic<float> autoGainLinear_{1.0f};
     std::atomic<bool> midiResetPending_{false};
     std::atomic<int> midiChannelFilter_{0}; // 0 = Omni; 1..16 = one-based MIDI channel
     std::atomic<int> hostSampleRateDisplay_{44100};
