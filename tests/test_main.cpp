@@ -376,8 +376,20 @@ static void testMidi() {
     s.reset();
     s.noteOn(0, 60, 80); s.noteOn(0, 64, 80); s.noteOn(0, 67, 80); ok = s.activeKeys() == 3;
     s.noteOn(0, 60, 120); ok &= std::fabs(val(60) - 120.f / 127.f) < 1e-6f;
+    s.noteOff(0, 60); ok &= val(60) > 0.f && s.activeKeys() == 3;
     s.noteOff(0, 60); ok &= val(60) == 0.f && s.activeKeys() == 2;
-    record("midi.polyphony", ok, "88-key polyphony and same-key retrigger velocity update");
+    record("midi.polyphony", ok, "88-key polyphony and overlapping same-pitch Note On/Off reference counting");
+    s.reset();
+    s.noteOn(0, 60, 90); s.noteOn(0, 60, 100);
+    s.controlChange(0, 64, 127);
+    s.noteOff(0, 60);
+    ok = s.keyDown(0, 60) && val(60) > 0.f;
+    s.noteOff(0, 60);
+    ok &= !s.keyDown(0, 60) && val(60) > 0.f;
+    s.controlChange(0, 64, 0);
+    ok &= val(60) == 0.f;
+    record("midi.note_stack_sustain", ok,
+           "duplicate same-pitch notes release one at a time and each released instance sustains");
 
     s.reset();
     s.noteOn(0, 60, 50); s.noteOn(1, 60, 100); s.noteOff(1, 60);

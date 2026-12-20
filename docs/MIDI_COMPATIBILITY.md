@@ -25,7 +25,7 @@ All 16 MIDI channels have independent key and pedal state. The plug-in supports 
 |---|---|
 | Note On | Uses 7-bit velocity; velocities 1–127 activate a key. |
 | Note On velocity 0 | Treated as Note Off, as required by MIDI 1.0 practice. |
-| Note Off | Releases the key; sustain and sostenuto state can keep its model input active. |
+| Note Off | Releases one matching active Note On instance; repeated same-pitch Note Ons are reference-counted per channel. Sustain and sostenuto can keep released instances active. |
 | Polyphonic Key Pressure (0xA0) | Parsed and retained per channel/key; the current trained model has no per-note pressure/timbre input. |
 | Control Change (0xB0) | Supports the channel controls listed below. Other controllers are accepted as channel messages for telemetry but are not mapped to a model parameter. |
 | Program Change (0xC0) | Parsed and retained per channel; it does not automatically change the model-year head or instrument selection. |
@@ -75,7 +75,7 @@ The UI's recent-message display confirms that supported channel-voice messages r
 The engine test suite now covers:
 
 - All 88 piano key-note boundaries and velocity-zero note-off.
-- Polyphony and independent state across 16 channels.
+- Polyphony, overlapping same-pitch Note On/Off reference counting, sustain-held duplicate notes, and independent state across 16 channels.
 - Sustain threshold, sustain release, re-strike and sostenuto capture behaviour.
 - Soft pedal velocity scaling.
 - 14-bit CC7/39 volume and CC11/43 expression, including the CC7=100/CC11=127 defaults and the deliberate separation from the model's trained velocity input.

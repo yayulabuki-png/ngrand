@@ -14,6 +14,8 @@ uint16_t MidiState::combine14(uint8_t msb, uint8_t lsb) noexcept {
 void MidiState::clearNotes(Channel& c) noexcept {
     std::memset(c.down, 0, sizeof(c.down));
     std::memset(c.held, 0, sizeof(c.held));
+    std::memset(c.downCount, 0, sizeof(c.downCount));
+    std::memset(c.heldCount, 0, sizeof(c.heldCount));
     std::memset(c.latched, 0, sizeof(c.latched));
     std::memset(c.vel, 0, sizeof(c.vel));
     std::memset(c.polyPressure, 0, sizeof(c.polyPressure));
@@ -21,6 +23,7 @@ void MidiState::clearNotes(Channel& c) noexcept {
 
 void MidiState::resetControllers(Channel& c, bool keepDown) noexcept {
     std::memset(c.held, 0, sizeof(c.held));
+    std::memset(c.heldCount, 0, sizeof(c.heldCount));
     std::memset(c.latched, 0, sizeof(c.latched));
     if (!keepDown) clearNotes(c);
     c.sustainOn = false;
@@ -50,17 +53,21 @@ void MidiState::noteOn(int ch, int note, int velocity) {
     velocity = std::min(velocity, 127);
     const float v = static_cast<float>(velocity) / 127.0f;
     c.vel[note] = c.softOn ? v * kSoftScale : v;
-    c.down[note] = true;
-    c.held[note] = false;
+    if (c.downCount[note] < 255) ++c.downCount[note];
+    c.down[note] = c.downCount[note] != 0;
 }
 
 void MidiState::noteOff(int ch, int note) {
     if (note < 0 || note > 127) return;
     Channel& c = ch_[ch & 15];
-    if (!c.down[note]) return;
+    if (c.downCount[note] == 0) return;
 
-    c.down[note] = false;
-    if (c.sustainOn) c.held[note] = true;
+    --c.downCount[note];
+    c.down[note] = c.downCount[note] != 0;
+    if (c.sustainOn) {
+        if (c.heldCount[note] < 255) ++c.heldCount[note];
+        c.held[note] = c.heldCount[note] != 0;
+    }
 }
 
 void MidiState::controlChange(int chIn, int cc, int value) {
@@ -76,7 +83,10 @@ void MidiState::controlChange(int chIn, int cc, int value) {
         case 43: c.expression14 = combine14(static_cast<uint8_t>(c.expression14 >> 7), static_cast<uint8_t>(value)); break;
         case 64: {
             const bool on = value >= 64;
-            if (c.sustainOn && !on) std::memset(c.held, 0, sizeof(c.held));
+            if (c.sustainOn && !on) {
+                std::memset(c.held, 0, sizeof(c.held));
+                std::memset(c.heldCount, 0, sizeof(c.heldCount));
+            }
             c.sustainOn = on;
             break;
         }
@@ -101,8 +111,17 @@ void MidiState::controlChange(int chIn, int cc, int value) {
             break;
         case 123: // All Notes Off is equivalent to note-off and obeys sustain/sostenuto.
         case 124: case 125: case 126: case 127: // Channel-mode changes also terminate current notes.
-            for (int n = 0; n < 128; ++n)
-                if (c.down[n]) noteOff(chIn, n);
+            for (int n = 0; n < 128; ++n) {
+                const uint16_t count = c.downCount[n];
+                if (count == 0) continue;
+                c.downCount[n] = 0;
+                c.down[n] = false;
+                if (c.sustainOn) {
+                    const uint16_t held = static_cast<uint16_t>(c.heldCount[n]) + count;
+                    c.heldCount[n] = static_cast<uint8_t>(std::min<uint16_t>(held, 255));
+                    c.held[n] = c.heldCount[n] != 0;
+                }
+            }
             break;
         default:
             break;

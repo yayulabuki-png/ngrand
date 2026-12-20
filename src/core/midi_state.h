@@ -44,6 +44,8 @@ private:
     struct Channel {
         bool down[128]{};
         bool held[128]{};
+        uint8_t downCount[128]{}; // overlapping Note On instances for the same channel/key
+        uint8_t heldCount[128]{}; // released instances retained by sustain
         bool latched[128]{};
         float vel[128]{};
         uint8_t polyPressure[128]{};
