@@ -1,8 +1,26 @@
 #!/usr/bin/env python3
-"""Convert Piano-SSM .pth checkpoints into the native .ssmw format used by the C++ engine.
+"""Convert Piano-SSM .pth checkpoints into the native \`.ssmw\` format used by the C++ engine.
+
 No PyTorch is needed: checkpoints are read with tools/pth_reader.py.
+
+The discretisation follows S-Edge_PianoSSM/src/model/ssm.py (SSM.forward, 'abs' stability,
+discretize_zoh_norm_angle) exactly:
+
+    ang'      = angle( complex(-|Re(e)|, Im(e)) )   with e = exp(norm + i*angle)      (in-place update in forward)
+    z         = exp(norm + i*ang') * step_scale
+    Lambda_d  = exp(z)
+    B_d       = (Lambda_d - 1) * exp(-(norm + i*ang')) * [B2 | B2_bias]
+
+Layout (all little-endian, every array starts on a 64-byte boundary):
+    header  : see HEADER below
+    per layer: lamRe[P] lamIm[P] bBiasRe[P] bBiasIm[P]
+               Bre[P/8][dInPad][8] Bim[P/8][dInPad][8]   (tile-major: 8 state lanes per input channel)
+               Cre[dOutPad][P] CimNeg[dOutPad][P] (CimNeg = -Im(C), so Re(C x) = Cre*xr + CimNeg*xi)
+               cBiasRe[dOutPad]
+               skip[dOutPad][dInPad]              (only if the layer has a trainable skip)
+    heads   : headW[nHeads][headPad] headB[nHeads]
 """
-import argparse, hashlib, json, os, re, sys
+import argparse, hashlib, json, os, re, struct, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,9 +30,10 @@ MAGIC = b"PSSMW001"
 ARCH_STATE = {"S": 64, "L": 128, "XL": 256}
 MIDI_RATE = {16000: 1000, 24000: 1200, 44100: 1764}
 YEARS = [2004, 2006, 2008, 2009, 2011, 2013, 2014, 2015, 2017, 2018]
+# constants from the original synth_midi.py (audio de-normalisation)
 AUDIO_MEAN = -2.1367119188653305e-05
 AUDIO_STD = 0.060498714447021484
-LAYER_DIMS = [(88, 88, False), (88, 60, True), (60, 40, True), (40, 20, True)]
+LAYER_DIMS = [(88, 88, False), (88, 60, True), (60, 40, True), (40, 20, True)]  # (in, out, skip)
 LAYER_KEYS = ["seq_midi.1.seq.0.seq", "seq_midi.2.s5.seq", "seq_midi.3.s5.seq", "seq_midi.4.s5.seq"]
 SKIP_KEYS = [None, "seq_midi.2.skipLayer.weight", "seq_midi.3.skipLayer.weight", "seq_midi.4.skipLayer.weight"]
 
@@ -48,18 +67,18 @@ def discretize(sd, key, step_scale, d_in):
     norm = sd[f"{key}.norm"].astype(np.float64)
     angle = sd[f"{key}.angle"].astype(np.float64)
     e = np.exp(norm + 1j * angle)
-    e = (-np.abs(e.real)) + 1j * e.imag
+    e = (-np.abs(e.real)) + 1j * e.imag          # 'abs' stability, as done in SSM.forward
     angle = np.angle(e)
     na = norm + 1j * angle
     z = np.exp(na) * step_scale
     lam = np.exp(z)
     fac = (lam - 1.0) * np.exp(-na)
-    B2 = sd[f"{key}.B2"].astype(np.complex128)
-    B2b = sd[f"{key}.B2_bias"].astype(np.complex128)
+    B2 = sd[f"{key}.B2"].astype(np.complex128)           # (P, d_in)
+    B2b = sd[f"{key}.B2_bias"].astype(np.complex128)     # (P,)
     B = fac[:, None] * B2
     Bb = fac * B2b
-    C = sd[f"{key}.C"].astype(np.float64)
-    Cb = sd[f"{key}.C_bias"].astype(np.float64)
+    C = sd[f"{key}.C"].astype(np.float64)                # (d_out, P, 2)
+    Cb = sd[f"{key}.C_bias"].astype(np.float64)          # (d_out, 2)
     return lam, B, Bb, C, Cb
 
 
@@ -91,6 +110,7 @@ def convert(pth, out_path):
         assert C.shape == (d_out, P, 2)
         ip, op = pad8(d_in), pad8(d_out)
         w.arr(lam.real); w.arr(lam.imag); w.arr(Bb.real); w.arr(Bb.imag)
+        # tile-major B: [P/8][dInPad][8] so the AVX2 inner loop over input channels streams contiguous memory
         Bre = np.zeros((P, ip)); Bim = np.zeros((P, ip))
         Bre[:, :d_in] = B.real; Bim[:, :d_in] = B.imag
         w.arr(Bre.reshape(P // 8, 8, ip).transpose(0, 2, 1))
