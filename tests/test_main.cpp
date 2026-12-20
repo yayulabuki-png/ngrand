@@ -143,6 +143,9 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
     return "";
 }
 
+static void testIdleOutput(const Model& model, Kernel kind);
+static void testReleaseTail(const Model& model, Kernel kind);
+
 // ---- tests ---------------------------------------------------------------------------------------
 static void testCpu() {
     const CpuFeatures& f = cpuFeatures();
