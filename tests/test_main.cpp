@@ -619,7 +619,7 @@ static void testIdleConvergence(const Model& model, Kernel kind, int seconds) {
     std::vector<float> output(static_cast<size_t>(total));
     synth.process(output.data(), total, nullptr, 0);
 
-    AudioWindowStats windows[seconds];
+    std::vector<AudioWindowStats> windows(static_cast<size_t>(seconds));
     bool finite = true;
     for (int i = 0; i < total; ++i) {
         const float value = output[static_cast<size_t>(i)];
