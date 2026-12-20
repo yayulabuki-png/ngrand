@@ -57,12 +57,20 @@ static void skipped(const std::string& name, const std::string& why) {
     std::printf("[skip] %s  %s\n", name.c_str(), why.c_str());
 }
 static std::string fmt(const char* f, ...) {
-    char buf[512];
     va_list ap;
     va_start(ap, f);
-    std::vsnprintf(buf, sizeof(buf), f, ap);
+    va_list measure;
+    va_copy(measure, ap);
+    const int required = std::vsnprintf(nullptr, 0, f, measure);
+    va_end(measure);
+    if (required < 0) {
+        va_end(ap);
+        return std::string();
+    }
+    std::vector<char> buffer(static_cast<size_t>(required) + 1);
+    std::vsnprintf(buffer.data(), buffer.size(), f, ap);
     va_end(ap);
-    return buf;
+    return std::string(buffer.data(), static_cast<size_t>(required));
 }
 
 static std::vector<std::string> listFiles(const std::string& dir, const std::string& ext) {
