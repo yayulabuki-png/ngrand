@@ -102,6 +102,21 @@ if(PSSM_BUILD_JUCE_HOSTS)
       JUCE_VST3_CAN_REPLACE_VST2=0)
   endif()
 
+  # Load the actual VST3 bundle as a host and process MIDI through its exported factory.
+  # This catches scan/instantiation failures that the in-process processor test cannot.
+  if(PSSM_BUILD_TESTS)
+    add_executable(pssm_vst3_load_test tests/vst3_load_test.cpp)
+    target_link_libraries(pssm_vst3_load_test PRIVATE
+      juce::juce_audio_utils
+      juce::juce_recommended_config_flags
+      juce::juce_recommended_warning_flags)
+    target_compile_definitions(pssm_vst3_load_test PRIVATE
+      JUCE_PLUGINHOST_VST3=1
+      JUCE_WEB_BROWSER=0
+      JUCE_USE_CURL=0)
+    add_dependencies(pssm_vst3_load_test PianoSSMPlugin_VST3)
+  endif()
+
   # The Standalone build discovers the single-file bank beside its executable. A VST3
   # copy is also staged beside the module; hosts that sandbox plug-ins can use the UI
   # bank browser and persist the selected bank path in plug-in state.
