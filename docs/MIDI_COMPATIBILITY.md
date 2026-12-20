@@ -35,8 +35,8 @@ All 16 MIDI channels have independent key and pedal state. The plug-in supports 
 ### Implemented Control Changes
 
 - **CC0 / CC32 — Bank Select, 14-bit:** MSB and LSB are combined and retained per channel for the following Program Change. The current plug-in does not map banks to separate model banks automatically.
-- **CC7 / CC39 — Channel Volume, 14-bit:** MSB and LSB are combined. The default is CC7=100 with LSB=127; the recommended square-law response is applied to model-input velocity.
-- **CC11 / CC43 — Expression, 14-bit:** MSB and LSB are combined, with the recommended square-law response applied independently from Channel Volume.
+- **CC7 / CC39 — Channel Volume, 14-bit:** MSB and LSB are combined and retained per channel (default CC7 MSB=100). They are not applied to model velocity because the synthesizer has a single mixed output and no per-channel audio stems; scaling velocity would change the learned piano timbre instead of providing accurate channel gain.
+- **CC11 / CC43 — Expression, 14-bit:** MSB and LSB are combined and retained per channel (default CC11 MSB=127). As with Channel Volume, these values are not yet rendered as independent per-channel gain.
 - **CC64 — Sustain:** Threshold 64. Released keys remain active until pedal-up.
 - **CC66 — Sostenuto:** Latches only keys that are physically down when the pedal transitions from off to on.
 - **CC67 — Soft pedal:** Applies the model's current soft-pedal velocity factor to notes struck while active.
@@ -58,7 +58,7 @@ For a key played on more than one MIDI channel, the model has one input lane for
 
 ## 4. Explicit model limitations
 
-The current MIDI layer follows the recommended default mapping for Channel Volume (CC7=100) and Expression (CC11=127), combining MSB/LSB pairs and applying their square-law amplitude curves. See the [MIDI 1.0 Control Change table](https://midi.org/midi-1-0-control-change-messages) and the [MIDI-CI Default Control Change Mapping Profile](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf) for the controller names/defaults and recommended response curves.
+The current MIDI layer follows the recommended default mapping for Channel Volume (CC7=100) and Expression (CC11=127), combining MSB/LSB pairs and retaining their 14-bit values. It deliberately does not multiply these values into note velocity: the model exposes one 88-key input and one shared audio output, so there is no accurate per-channel gain path without changing the learned velocity/timbre relationship. See the [MIDI 1.0 Control Change table](https://midi.org/midi-1-0-control-change-messages) and the [MIDI-CI Default Control Change Mapping Profile](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf) for controller names, defaults and recommended response curves.
 
 The current Piano-SSM model takes 88 key activations/velocities as its input. The MIDI snapshot intentionally supplies the note velocity without multiplying in CC7/CC11, preserving the learned velocity-to-timbre mapping. It does not expose separate synthesis controls for arbitrary controller data. The following MIDI data is parsed for compatibility/diagnostics but is **not yet rendered as an audio effect**:
 
