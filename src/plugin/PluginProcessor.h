@@ -69,7 +69,7 @@ private:
     struct RuntimeSlot {
         pssm::Model model;
         pssm::Synth synth;
-        juce::LagrangeInterpolator resampler;
+        juce::WindowedSincInterpolator resampler;
         double resamplePosition = 1.0;
         std::atomic<unsigned> readers{0};
     };
