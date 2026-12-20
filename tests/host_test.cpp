@@ -363,15 +363,15 @@ bool runMidiChannelFilterTest(const juce::File& bankFile, std::ofstream& report)
 
     ok &= rejectsOtherChannel && acceptsSelectedChannel && noteOffAccepted &&
           omniAcceptsChannel16 && allNotesOffAccepted;
-    std::printf("[%s] MIDI channel filter / Omni / channel-16 / note-off / CC123\\n",
+    std::printf("[%s] MIDI channel filter / Omni / channel-16 / note-off / CC123\n",
                 ok ? "PASS" : "FAIL");
-    report << "{\\"test\\":\\"midi_channel_filter\\",\\"rejects_other_channel\\":"
+    report << "{\"test\":\"midi_channel_filter\",\"rejects_other_channel\":"
            << (rejectsOtherChannel ? "true" : "false")
-           << ",\\"accepts_selected_channel\\":" << (acceptsSelectedChannel ? "true" : "false")
-           << ",\\"note_off\\":" << (noteOffAccepted ? "true" : "false")
-           << ",\\"omni_channel16\\":" << (omniAcceptsChannel16 ? "true" : "false")
-           << ",\\"cc123\\":" << (allNotesOffAccepted ? "true" : "false")
-           << ",\\"passed\\":" << (ok ? "true" : "false") << "}\\n";
+           << ",\"accepts_selected_channel\":" << (acceptsSelectedChannel ? "true" : "false")
+           << ",\"note_off\":" << (noteOffAccepted ? "true" : "false")
+           << ",\"omni_channel16\":" << (omniAcceptsChannel16 ? "true" : "false")
+           << ",\"cc123\":" << (allNotesOffAccepted ? "true" : "false")
+           << ",\"passed\":" << (ok ? "true" : "false") << "}\n";
     return ok;
 }
 
