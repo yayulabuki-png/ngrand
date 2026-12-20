@@ -483,7 +483,7 @@ int main(int argc, char** argv) {
         record("models.found", false, "no .ssmw files in " + modelsDir);
     } else {
         testModels(files);
-        Model xl, small;
+        Model xl, smallModel;
         const std::string xlPath = findModel(files, "XL_MH_maestro_all_44100");
         const std::string smPath = findModel(files, "S_MH_maestro_all_16000");
         const bool simd = cpuFeatures().usable();
@@ -499,7 +499,7 @@ int main(int argc, char** argv) {
         } else {
             record("models.xl", false, "XL 44.1 kHz model missing");
         }
-        if (!smPath.empty() && loadModel(smPath, small)) compareKernels(small, "S_16000");
+        if (!smPath.empty() && loadModel(smPath, smallModel)) compareKernels(smallModel, "S_16000");
         testGolden(goldenDir, files);
     }
     std::ofstream js(report);
