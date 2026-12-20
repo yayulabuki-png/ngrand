@@ -157,5 +157,6 @@ jobs:
             build/release/**
             build/PianoSSM-Windows-x64.zip
             build/golden/golden_summary.json
+            build/golden/*.held.*.wav
             weights_sha256.txt
           if-no-files-found: warn

@@ -144,6 +144,87 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
 }
 
 static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
+
+static bool writeFloatWav(const std::string& path, const std::vector<float>& samples, int sampleRate) {
+    if (samples.empty() || sampleRate <= 0) return false;
+    const uint32_t dataBytes = static_cast<uint32_t>(samples.size() * sizeof(float));
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    auto put16 = [&](uint16_t v) {
+        const char b[2] = {static_cast<char>(v & 0xffu), static_cast<char>((v >> 8) & 0xffu)};
+        out.write(b, sizeof(b));
+    };
+    auto put32 = [&](uint32_t v) {
+        const char b[4] = {static_cast<char>(v & 0xffu), static_cast<char>((v >> 8) & 0xffu),
+                           static_cast<char>((v >> 16) & 0xffu), static_cast<char>((v >> 24) & 0xffu)};
+        out.write(b, sizeof(b));
+    };
+    out.write("RIFF", 4); put32(36u + dataBytes); out.write("WAVE", 4);
+    out.write("fmt ", 4); put32(16u); put16(3u); put16(1u);
+    put32(static_cast<uint32_t>(sampleRate));
+    put32(static_cast<uint32_t>(sampleRate) * 4u);
+    put16(4u); put16(32u);
+    out.write("data", 4); put32(dataBytes);
+    out.write(reinterpret_cast<const char*>(samples.data()), dataBytes);
+    return static_cast<bool>(out);
+}
+
+static void testHeldNoteReference(const Model& model, Kernel kind,
+                                  const std::string& goldenDir, bool steadyState) {
+    const std::string mode = steadyState ? "steady" : "raw";
+    const std::string referencePath = goldenDir + "/" + model.name + ".held." + mode + ".golden.bin";
+    std::ifstream reference(referencePath, std::ios::binary);
+    if (!reference) {
+        skipped("golden.held." + mode + " " + model.name, "held-note PyTorch reference not supplied");
+        return;
+    }
+
+    uint32_t header[4] = {};
+    if (!reference.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+        header[0] == 0 || header[1] >= static_cast<uint32_t>(model.nHeads) ||
+        header[2] != static_cast<uint32_t>(model.frameSamples) ||
+        header[3] >= header[0] || header[0] > static_cast<uint32_t>(model.sampleRate)) {
+        record("golden.held." + mode + " " + model.name, false, "invalid held-note reference header");
+        return;
+    }
+
+    const size_t count = static_cast<size_t>(header[0]);
+    std::vector<float> expected(count), output(count);
+    reference.read(reinterpret_cast<char*>(expected.data()),
+                   static_cast<std::streamsize>(count * sizeof(float)));
+    if (!reference) {
+        record("golden.held." + mode + " " + model.name, false, "truncated held-note reference");
+        return;
+    }
+
+    Synth synth;
+    if (!synth.prepare(&model, kind, steadyState)) {
+        record("golden.held." + mode + " " + model.name, false, "synth prepare failed");
+        return;
+    }
+    synth.setHead(static_cast<int>(header[1]));
+    const MidiEvent events[] = {
+        {0, 0x90, 60, 100},
+        {static_cast<int>(header[3]), 0x80, 60, 0}
+    };
+    synth.process(output.data(), static_cast<int>(count), events, 2);
+
+    ErrStats error;
+    bool finite = true;
+    for (size_t i = 0; i < count; ++i) {
+        finite &= std::isfinite(output[i]);
+        error.add(output[i], expected[i]);
+    }
+    const bool ok = finite && error.maxAbs < 5e-3 && error.rel() < 1e-3;
+    const std::string wavPath = goldenDir + "/" + model.name + ".held.cpp-" + mode + ".wav";
+    const bool saved = writeFloatWav(wavPath, output, model.sampleRate);
+    record("golden.held." + mode + " " + model.name + " " + kernelName(kind), ok,
+           fmt("C4 velocity=100 duration=0.25s total=0.5s maxDiff=%.3e rmsDiff=%.3e "
+               "relRms=%.3e refRms=%.5g finite=%d wav=%s",
+               error.maxAbs, error.rms(), error.rel(), error.refRms(), finite ? 1 : 0,
+               saved ? "saved" : "not-saved"));
+}
+
 static void testReleaseTail(const Model& model, Kernel kind);
 
 static void testIdleConvergence(const Model& model, Kernel kind, int seconds);
@@ -168,6 +249,10 @@ static void testModels(const std::vector<std::string>& files, const std::string&
         const Kernel modelKernel = simd ? Kernel::AVX2FMA3 : Kernel::Scalar;
         testIdleOutput(m, modelKernel, goldenDir);
         testIdleConvergence(m, modelKernel, 3);
+        if (!goldenDir.empty()) {
+            testHeldNoteReference(m, modelKernel, goldenDir, false);
+            testHeldNoteReference(m, modelKernel, goldenDir, true);
+        }
         Synth s;
         if (!s.prepare(&m, modelKernel)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
         std::vector<MidiEvent> ev = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {0, 0x90, 67, 80}};
