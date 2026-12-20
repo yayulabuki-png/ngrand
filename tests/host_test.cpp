@@ -113,6 +113,13 @@ bool renderProcessor(const juce::File& bankFile,
 
     processor.setMasterGain(1.0f);
     processor.prepareToPlay(static_cast<double>(hostRate), blockSize);
+    const int expectedLatency = hostRate == 44100 ? 0 : static_cast<int>(std::lround(
+        juce::WindowedSincInterpolator::getBaseLatency() * hostRate / 44100.0));
+    if (processor.getLatencySamples() != expectedLatency) {
+        error = "host latency report mismatch: got " + std::to_string(processor.getLatencySamples()) +
+                ", expected " + std::to_string(expectedLatency);
+        return false;
+    }
     output.assign(static_cast<size_t>(totalSamples), 0.0f);
 
     for (int blockStart = 0; blockStart < totalSamples;) {
