@@ -92,6 +92,7 @@ bool renderProcessor(const juce::File& bankFile,
                      std::vector<float>& output,
                      uint64_t& resamplerResets,
                      uint64_t& droppedMidi,
+                     float& autoGainLinear,
                      std::string& error) {
     constexpr int note = 60;                 // C4
     constexpr int velocity = 100;
@@ -112,9 +113,9 @@ bool renderProcessor(const juce::File& bankFile,
     }
 
     processor.setMasterGain(1.0f);
-    const float autoGain = processor.getAutoGainLinear();
-    if (!std::isfinite(autoGain) || autoGain < 0.25f || autoGain > 2.82f) {
-        error = "invalid model output calibration gain: " + std::to_string(autoGain);
+    autoGainLinear = processor.getAutoGainLinear();
+    if (!std::isfinite(autoGainLinear) || autoGainLinear < 0.25f || autoGainLinear > 2.82f) {
+        error = "invalid model output calibration gain: " + std::to_string(autoGainLinear);
         return false;
     }
     processor.prepareToPlay(static_cast<double>(hostRate), blockSize);
@@ -166,16 +167,17 @@ bool runCase(const juce::File& bankFile,
     std::vector<float> source441;
     std::vector<float> actual480;
     uint64_t resets441 = 0, dropped441 = 0, resets480 = 0, dropped480 = 0;
+    float autoGain441 = 1.0f, autoGain480 = 1.0f;
     std::string error;
 
     if (!renderProcessor(bankFile, size, 44100, blockSize, source441,
-                         resets441, dropped441, error)) {
+                         resets441, dropped441, autoGain441, error)) {
         std::fprintf(stderr, "FAIL %s block=%d host=44100: %s\n",
                      pssm::modelSizeName(size), blockSize, error.c_str());
         return false;
     }
     if (!renderProcessor(bankFile, size, 48000, blockSize, actual480,
-                         resets480, dropped480, error)) {
+                         resets480, dropped480, autoGain480, error)) {
         std::fprintf(stderr, "FAIL %s block=%d host=48000: %s\n",
                      pssm::modelSizeName(size), blockSize, error.c_str());
         return false;
@@ -201,7 +203,8 @@ bool runCase(const juce::File& bankFile,
     // The two paths use the same float samples and same JUCE interpolator. A small
     // tolerance allows compiler-level differences, but a phase jump must fail clearly.
     const bool audioOk = finite && stats.maxAbs < 2.0e-6 && stats.relativeRms(count) < 2.0e-5;
-    const bool ok = countersOk && sampleCountOk && audioOk;
+    const bool calibrationConsistent = std::abs(autoGain441 - autoGain480) < 1.0e-6f;
+    const bool ok = countersOk && sampleCountOk && audioOk && calibrationConsistent;
 
     const juce::String sizeName(pssm::modelSizeName(size));
     const juce::String stem = juce::String("host48_") + sizeName + "_block" + juce::String(blockSize);
@@ -210,12 +213,12 @@ bool runCase(const juce::File& bankFile,
         writeFloatWav(outputDir.getChildFile(stem + "_host480.wav"), actual480, 48000) &&
         writeFloatWav(outputDir.getChildFile(stem + "_expected480.wav"), expected480, 48000);
 
-    const float autoGain = 1.0f; // calibration was applied identically to the 44.1/48 kHz paths
+    const float autoGainDb = 20.0f * std::log10(autoGain441);
     std::printf("[%s] %s block=%d consumed=%d/%zu maxDiff=%.3e relRms=%.3e "
-                "outRms=%.6g resets=%llu dropped=%llu wavs=%s\n",
+                "outRms=%.6g autoGain=%+.2f dB resets=%llu dropped=%llu wavs=%s\n",
                 ok && wavsOk ? "PASS" : "FAIL", sizeName.toRawUTF8(), blockSize,
                 consumed, source441.size(), stats.maxAbs, stats.relativeRms(count),
-                stats.outputRms(count),
+                stats.outputRms(count), autoGainDb,
                 static_cast<unsigned long long>(resets480),
                 static_cast<unsigned long long>(dropped480), wavsOk ? "saved" : "write-error");
 
@@ -226,6 +229,9 @@ bool runCase(const juce::File& bankFile,
            << ",\"max_abs_error\":" << stats.maxAbs
            << ",\"relative_rms_error\":" << stats.relativeRms(count)
            << ",\"output_rms\":" << stats.outputRms(count)
+           << ",\"auto_gain_linear\":" << autoGain441
+           << ",\"auto_gain_db\":" << autoGainDb
+           << ",\"calibration_consistent\":" << (calibrationConsistent ? "true" : "false")
            << ",\"resets_441\":" << resets441
            << ",\"resets_480\":" << resets480
            << ",\"dropped_midi_441\":" << dropped441
