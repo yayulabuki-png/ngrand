@@ -356,7 +356,8 @@ bool PianoSSMProcessor::selectModel(pssm::ModelSize size, int sampleRate, uint32
     slot.resamplePosition = 1.0;
 
     activeSlot_.store(target, std::memory_order_release);
-    setLatencySamples(calculateResamplerLatencySamples(sampleRate, hostSampleRate_));
+    setLatencySamples(calculateResamplerLatencySamples(sampleRate, static_cast<double>(
+        hostSampleRateDisplay_.load(std::memory_order_relaxed))));
     selectedSize_.store(static_cast<int>(size), std::memory_order_relaxed);
     selectedSampleRate_.store(sampleRate, std::memory_order_relaxed);
     selectedYear_.store(year, std::memory_order_relaxed);
