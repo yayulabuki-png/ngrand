@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 
 #include "cpu_features.h"
+#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 
 #include <algorithm>
 #include <chrono>
@@ -461,6 +462,42 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
 
     const juce::File bankFile(getBankPath());
     const bool bankExists = bankFile.existsAsFile();
+
+    juce::String audioDeviceName = "Unavailable";
+    juce::String audioDeviceType = "Unavailable";
+    juce::String audioDeviceOutputChannels;
+    juce::String audioDeviceSetupXml;
+    double audioDeviceSampleRate = 0.0;
+    int audioDeviceBufferSize = 0;
+    if (juce::JUCEApplicationBase::isStandaloneApp()) {
+        if (auto* holder = juce::StandalonePluginHolder::getInstance()) {
+            audioDeviceType = holder->deviceManager.getCurrentAudioDeviceType();
+            if (auto* device = holder->deviceManager.getCurrentAudioDevice()) {
+                audioDeviceName = device->getName();
+                audioDeviceSampleRate = device->getCurrentSampleRate();
+                audioDeviceBufferSize = device->getCurrentBufferSizeSamples();
+                const auto channelNames = device->getOutputChannelNames();
+                const auto activeChannels = device->getActiveOutputChannels();
+                juce::StringArray activeNames;
+                for (int i = 0; i < channelNames.size(); ++i)
+                    if (activeChannels[i])
+                        activeNames.add(channelNames[i]);
+                audioDeviceOutputChannels = activeNames.joinIntoString(", ");
+            }
+            if (auto setup = holder->deviceManager.createStateXml())
+                audioDeviceSetupXml = setup->toString();
+        }
+    }
+
+    juce::File audioSetupFile;
+    if (audioDeviceSetupXml.isNotEmpty()) {
+        audioSetupFile = runDirectory.getChildFile("audio_device_setup.xml");
+        if (!audioSetupFile.replaceWithText(audioDeviceSetupXml)) {
+            error = "Failed to write audio_device_setup.xml.";
+            return false;
+        }
+    }
+
     auto* report = new juce::DynamicObject();
     report->setProperty("schema_version", 1);
     report->setProperty("created_local", juce::Time::getCurrentTime().toISO8601(true));
@@ -475,9 +512,13 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     report->setProperty("cpu_speed_mhz", juce::SystemStats::getCpuSpeedInMegaherz());
     report->setProperty("ram_mb", juce::SystemStats::getMemorySizeInMegabytes());
     report->setProperty("simd_kernel", pssm::cpuFeatures().usable() ? "AVX2_FMA3" : "SCALAR");
-    report->setProperty("audio_device_name", "Not exposed by the JUCE AudioProcessor callback API.");
-    report->setProperty("audio_device_note",
-        "Please include the Standalone audio device/driver selection when reporting the result if it is not the Windows default.");
+    report->setProperty("audio_device_name", audioDeviceName);
+    report->setProperty("audio_backend_type", audioDeviceType);
+    report->setProperty("audio_device_sample_rate_hz", audioDeviceSampleRate);
+    report->setProperty("audio_device_buffer_size_samples", audioDeviceBufferSize);
+    report->setProperty("audio_device_active_output_channels", audioDeviceOutputChannels);
+    report->setProperty("audio_device_setup_file",
+        audioSetupFile.existsAsFile() ? audioSetupFile.getFileName() : juce::String());
     report->setProperty("host_sample_rate_hz", sampleRate);
     report->setProperty("recorded_channels", recordedChannels);
     report->setProperty("recorded_frames", static_cast<int64_t>(frames));
@@ -550,7 +591,9 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         "FILES\n"
         "- audio_capture_float32_stereo.wav: 32-bit float stereo WAV at the active host sample rate\n"
         "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
-        "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n\n"
+        "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
+        "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n\n"
+        "The report includes active audio device/backend name, device sample rate, device buffer size and active output names.\n"
         "Please zip this run folder and upload it unchanged. No MIDI device names or absolute model-bank paths are included.\n";
     const auto readmeFile = runDirectory.getChildFile("README_KO_EN.txt");
     if (!readmeFile.replaceWithText(readme)) {
