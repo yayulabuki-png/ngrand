@@ -3,6 +3,8 @@
 // passed through JUCE's WindowedSincInterpolator, with no audio device involved.
 #include "PluginProcessor.h"
 
+#include <array>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
