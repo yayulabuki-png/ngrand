@@ -244,6 +244,186 @@ bool runCase(const juce::File& bankFile,
 }
 
 
+
+struct GlissandoEvent {
+    int sample = 0;
+    int note = 0;
+    bool noteOn = false;
+};
+
+bool runGlissandoCase(const juce::File& bankFile,
+                      pssm::ModelSize size,
+                      int hostRate,
+                      int blockSize,
+                      const juce::File& outputDir,
+                      std::ofstream& report) {
+    constexpr int lowestNote = 48;  // C3
+    constexpr int highestNote = 83; // B5
+    constexpr int noteDurationMs = 30;
+    constexpr int trimMs = 5;
+    constexpr double releaseSeconds = 0.25;
+
+    std::vector<int> sequence;
+    sequence.reserve(static_cast<size_t>((highestNote - lowestNote + 1) * 2 - 1));
+    for (int note = lowestNote; note <= highestNote; ++note)
+        sequence.push_back(note);
+    for (int note = highestNote - 1; note >= lowestNote; --note)
+        sequence.push_back(note);
+
+    const int stepSamples = static_cast<int>(std::lround(
+        static_cast<double>(hostRate) * noteDurationMs / 1000.0));
+    const int endOfGlissando = stepSamples * static_cast<int>(sequence.size());
+    const int totalSamples = endOfGlissando +
+        static_cast<int>(std::lround(hostRate * releaseSeconds));
+
+    std::vector<GlissandoEvent> events;
+    events.reserve(sequence.size() * 2u);
+    events.push_back({0, sequence.front(), true});
+    for (size_t i = 1; i < sequence.size(); ++i) {
+        const int at = static_cast<int>(i) * stepSamples;
+        events.push_back({at, sequence[i - 1], false});
+        events.push_back({at, sequence[i], true});
+    }
+    events.push_back({endOfGlissando, sequence.back(), false});
+
+    PianoSSMProcessor processor;
+    juce::String loadError;
+    if (!processor.loadModelBank(bankFile, loadError) ||
+        !processor.selectModel(size, 44100, 2018, loadError)) {
+        std::fprintf(stderr, "Glissando setup failed (%s / %d Hz): %s\n",
+                     pssm::modelSizeName(size), hostRate, loadError.toRawUTF8());
+        return false;
+    }
+
+    processor.setMasterGain(1.0f);
+    processor.prepareToPlay(static_cast<double>(hostRate), blockSize);
+    const int expectedLatency = hostRate == 44100 ? 0 : static_cast<int>(std::lround(
+        juce::WindowedSincInterpolator::getBaseLatency() * hostRate / 44100.0));
+    if (processor.getLatencySamples() != expectedLatency) {
+        std::fprintf(stderr, "Glissando latency mismatch (%s / %d Hz)\n",
+                     pssm::modelSizeName(size), hostRate);
+        return false;
+    }
+
+    std::vector<float> output(static_cast<size_t>(totalSamples), 0.0f);
+    size_t nextEvent = 0;
+    for (int blockStart = 0; blockStart < totalSamples;) {
+        const int count = std::min(blockSize, totalSamples - blockStart);
+        juce::AudioBuffer<float> audio(2, count);
+        juce::MidiBuffer midi;
+
+        while (nextEvent < events.size() &&
+               events[nextEvent].sample < blockStart + count) {
+            const auto& event = events[nextEvent];
+            if (event.sample < blockStart) {
+                std::fprintf(stderr, "Glissando event scheduling fell behind at sample %d\n",
+                             event.sample);
+                return false;
+            }
+            const auto message = event.noteOn
+                ? juce::MidiMessage::noteOn(1, event.note, static_cast<juce::uint8>(96))
+                : juce::MidiMessage::noteOff(1, event.note);
+            midi.addEvent(message, event.sample - blockStart);
+            ++nextEvent;
+        }
+
+        processor.processBlock(audio, midi);
+        std::copy_n(audio.getReadPointer(0), count, output.data() + blockStart);
+        blockStart += count;
+    }
+
+    bool finite = true;
+    double squareSum = 0.0;
+    double peak = 0.0;
+    double maxAdjacentDelta = 0.0;
+    for (size_t i = 0; i < output.size(); ++i) {
+        const double sample = output[i];
+        finite &= std::isfinite(sample);
+        squareSum += sample * sample;
+        peak = std::max(peak, std::abs(sample));
+        if (i != 0)
+            maxAdjacentDelta = std::max(
+                maxAdjacentDelta, std::abs(sample - static_cast<double>(output[i - 1])));
+    }
+    const double rms = output.empty() ? 0.0 :
+        std::sqrt(squareSum / static_cast<double>(output.size()));
+
+    double minimumNoteRms = std::numeric_limits<double>::infinity();
+    const int trimSamples = static_cast<int>(std::lround(hostRate * trimMs / 1000.0));
+    for (size_t noteIndex = 0; noteIndex < sequence.size(); ++noteIndex) {
+        const int onset = static_cast<int>(noteIndex) * stepSamples;
+        const int offset = onset + stepSamples;
+        const int begin = onset + trimSamples;
+        const int end = offset - trimSamples;
+        double noteSquareSum = 0.0;
+        for (int sample = begin; sample < end; ++sample) {
+            const double value = output[static_cast<size_t>(sample)];
+            noteSquareSum += value * value;
+        }
+        const double noteRms = end > begin
+            ? std::sqrt(noteSquareSum / static_cast<double>(end - begin)) : 0.0;
+        minimumNoteRms = std::min(minimumNoteRms, noteRms);
+    }
+
+    const uint64_t resamplerResets = processor.getResamplerResetCount();
+    const uint64_t droppedMidi = processor.getDroppedMidiEventCount();
+    const uint64_t receivedMidi = processor.getMidiEventCount();
+    const int activeNotesAfter = processor.getActiveNoteCount();
+    const bool eventsOk = nextEvent == events.size() && receivedMidi == events.size();
+    const bool countersOk = resamplerResets == 0 && droppedMidi == 0 && activeNotesAfter == 0;
+    const bool signalOk = finite && rms > 1.0e-5 && minimumNoteRms > 1.0e-6 &&
+                          peak < 1.0 && maxAdjacentDelta < 1.0;
+    const bool ok = eventsOk && countersOk && signalOk;
+
+    const juce::String sizeName(pssm::modelSizeName(size));
+    const juce::String stem = "glissando_" + sizeName + "_" + juce::String(hostRate);
+    const bool wavSaved = writeFloatWav(outputDir.getChildFile(stem + ".wav"), output, hostRate);
+    const bool passed = ok && wavSaved;
+
+    std::printf("[%s] glissando %s host=%d block=%d notes=%zu events=%llu "
+                "rms=%.6g minNoteRms=%.6g peak=%.6g maxDelta=%.6g "
+                "resets=%llu dropped=%llu wav=%s\n",
+                passed ? "PASS" : "FAIL", sizeName.toRawUTF8(), hostRate, blockSize,
+                sequence.size(), static_cast<unsigned long long>(receivedMidi),
+                rms, minimumNoteRms, peak, maxAdjacentDelta,
+                static_cast<unsigned long long>(resamplerResets),
+                static_cast<unsigned long long>(droppedMidi), wavSaved ? "saved" : "write-error");
+
+    report << "{\"test\":\"glissando\",\"size\":\"" << sizeName.toStdString()
+           << "\",\"host_rate\":" << hostRate
+           << ",\"block_size\":" << blockSize
+           << ",\"note_count\":" << sequence.size()
+           << ",\"midi_events\":" << receivedMidi
+           << ",\"all_events_consumed\":" << (eventsOk ? "true" : "false")
+           << ",\"output_rms\":" << rms
+           << ",\"minimum_note_rms\":" << minimumNoteRms
+           << ",\"peak\":" << peak
+           << ",\"max_adjacent_delta\":" << maxAdjacentDelta
+           << ",\"resampler_resets\":" << resamplerResets
+           << ",\"dropped_midi\":" << droppedMidi
+           << ",\"active_notes_after\":" << activeNotesAfter
+           << ",\"finite\":" << (finite ? "true" : "false")
+           << ",\"wav_saved\":" << (wavSaved ? "true" : "false")
+           << ",\"passed\":" << (passed ? "true" : "false") << "}\n";
+    return passed;
+}
+
+bool runGlissandoTests(const juce::File& bankFile,
+                       const juce::File& outputDir,
+                       std::ofstream& report) {
+    bool allPassed = true;
+    // A chromatic C3 -> B5 -> C3 sweep exercises note transitions in both
+    // directions. The irregular 1537-sample block size makes transitions cross
+    // callback boundaries instead of lining up with the audio block.
+    for (const auto size : {pssm::ModelSize::L, pssm::ModelSize::XL}) {
+        for (const int hostRate : {44100, 48000})
+            allPassed &= runGlissandoCase(
+                bankFile, size, hostRate, 1537, outputDir, report);
+    }
+    return allPassed;
+}
+
+
 bool runToneQualityTest(std::ofstream& report) {
     constexpr int sourceRate = 44100;
     constexpr int hostRate = 48000;
@@ -505,6 +685,7 @@ int main(int argc, char** argv) {
         ok &= runCase(bankFile, pssm::ModelSize::L, blockSize, outputDir, report);
         ok &= runCase(bankFile, pssm::ModelSize::XL, blockSize, outputDir, report);
     }
+    ok &= runGlissandoTests(bankFile, outputDir, report);
     ok &= runToneQualityTest(report);
     ok &= runMidiChannelFilterTest(bankFile, report);
     ok &= runStandaloneDiagnosticCaptureTest(bankFile, outputDir, report);
