@@ -2,7 +2,6 @@
 #include "PluginEditor.h"
 
 #include "cpu_features.h"
-#include <juce_audio_basics/midi/juce_MidiFile.h>
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 
 #include <algorithm>
