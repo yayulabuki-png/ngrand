@@ -9,7 +9,7 @@ namespace pssm {
 constexpr int kKeys = 88;          // MIDI 21..108
 constexpr int kMaxLayers = 4;
 constexpr int kMaxHeads = 10;
-constexpr int kMaxChunk = 32;      // maximum number of samples handled per kernel call
+constexpr int kMaxChunk = 64;      // maximum number of samples handled per kernel call
 
 inline int pad8(int n) { return (n + 7) & ~7; }
 
