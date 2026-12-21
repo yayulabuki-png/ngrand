@@ -25,6 +25,7 @@ public:
         uint64_t startQpc = 0;
         uint64_t qpcFrequency = 0;
         uint64_t firstPacketQpc100ns = 0;
+        bool firstPacketDiscontinuity = false;
         bool firstDiscontinuityAvailable = false;
         uint64_t firstDiscontinuityFrame = 0;
         uint64_t firstDiscontinuityQpc100ns = 0;
@@ -67,6 +68,7 @@ private:
     std::atomic<uint64_t> startQpc_{0};
     std::atomic<uint64_t> qpcFrequency_{0};
     std::atomic<uint64_t> firstPacketQpc100ns_{0};
+    std::atomic<bool> firstPacketDiscontinuity_{false};
     std::atomic<bool> firstDiscontinuityRecorded_{false};
     std::atomic<uint64_t> firstDiscontinuityFrame_{0};
     std::atomic<uint64_t> firstDiscontinuityQpc100ns_{0};

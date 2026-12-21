@@ -227,3 +227,19 @@ The exact arguments and generated paths can change with future workflow revision
 5. Only then decide whether additional changes belong in the model, the host-rate converter, or the user's host/device path.
 
 Until those device captures are analysed, do not label the reported noise as resolved. No noise gate, internal-precision increase, or larger user buffer is part of this work.
+
+
+## 9. Analysis of the 2026-12-21 user capture
+
+The supplied `Run_20261221_132756` package was produced by build `643c735` (the PR merge-test revision), with XL / 44.1 kHz, Windows 10, DirectSound, the generic “Primary Sound Driver” device label, a reported 448-sample callback, and a 44.1 kHz host rate.
+
+Measured from the supplied report and WAV files:
+
+- 985 callbacks; mean 3.922 ms, p95 6.120 ms, maximum 6.700 ms against a 10.159 ms callback budget (65.95% maximum load). `LATE=0`, resampler resets 0, dropped MIDI 0, non-finite frames 0, and full-scale samples 0.
+- The first two seconds of internal output were essentially digital silence: RMS −144.16 dBFS and peak −135.20 dBFS. The complete internal capture peaked at −5.09 dBFS.
+- The 48 kHz WASAPI loopback and the 44.1 kHz internal capture contain the same performance. After offline 48-to-44.1 kHz resampling and waveform alignment, measured correlations were approximately 0.99991–0.99995. The loopback content was shifted by about +159.27 ms relative to the internal WAV. This is an observed file-alignment offset, not a measured analogue or round-trip latency.
+- The JSON QPC first-packet offset was +10.48 ms, which is a different measurement from waveform alignment. The first WASAPI packet also carried the data-discontinuity flag at frame 0. That flag describes stream startup before any frames were recorded; it is now reported separately from discontinuities that occur inside the captured interval. The WASAPI endpoint ID is also included in future reports.
+
+This capture does not show callback underruns or a digital corruption added between the plug-in output and the shared Windows render mix. It does **not** prove the loudspeaker/DAC/analogue path is clean, and it covers only XL / 44.1 kHz. It therefore cannot settle the reported L-versus-XL or 44.1-versus-48 kHz differences. The next controlled check is to use the new **DIAGNOSTICS → Audio device / driver settings** entry, compare the current DirectSound route with the Windows Audio (WASAPI) route at the same 44.1 kHz setting and unchanged 448-sample block, then repeat the diagnostic capture. Do not change model, gain, or buffer size during that A/B test.
+
+The host integration suite now also runs the full A0–C8 / velocity-127 sweep with a 448-sample block for all S/L/XL and 44.1/48 kHz combinations, in addition to the irregular 1537-sample stress block. This is an offline callback test; device playback still requires the user's capture.

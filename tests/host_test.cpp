@@ -397,7 +397,8 @@ bool runFullRange88Case(const juce::File& bankFile,
 
     const juce::String sizeName(pssm::modelSizeName(size));
     const juce::String stem = "full_range88_" + sizeName + "_host" +
-                              juce::String(hostRate);
+                              juce::String(hostRate) + "_block" +
+                              juce::String(blockSize);
     const bool wavSaved = writeFloatWav(outputDir.getChildFile(stem + ".wav"),
                                         output, hostRate);
     const bool passed = testOk && wavSaved;
@@ -446,14 +447,17 @@ bool runFullRange88Tests(const juce::File& bankFile,
                          std::ofstream& report) {
     bool allPassed = true;
     // Sweep the complete piano, A0 through C8, once in ascending order.
-    // Each strike uses velocity 127 and short note intervals. The 1537-sample
-    // block size intentionally places many key transitions across callback edges.
+    // Each strike uses velocity 127 and short note intervals. Exercise the
+    // 448-sample block observed in the user's DirectSound capture as well as
+    // an irregular 1537-sample block that moves many events across callbacks.
     for (const auto size : {pssm::ModelSize::S,
                             pssm::ModelSize::L,
                             pssm::ModelSize::XL}) {
-        for (const int hostRate : {44100, 48000})
-            allPassed &= runFullRange88Case(
-                bankFile, size, hostRate, 1537, outputDir, report);
+        for (const int hostRate : {44100, 48000}) {
+            for (const int blockSize : {448, 1537})
+                allPassed &= runFullRange88Case(
+                    bankFile, size, hostRate, blockSize, outputDir, report);
+        }
     }
     return allPassed;
 }

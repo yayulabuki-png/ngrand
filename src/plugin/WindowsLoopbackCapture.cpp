@@ -125,6 +125,7 @@ bool WindowsLoopbackCapture::start(int maximumDurationSeconds, juce::String& err
     startQpc_.store(0, std::memory_order_relaxed);
     qpcFrequency_.store(0, std::memory_order_relaxed);
     firstPacketQpc100ns_.store(0, std::memory_order_relaxed);
+    firstPacketDiscontinuity_.store(false, std::memory_order_relaxed);
     firstDiscontinuityRecorded_.store(false, std::memory_order_relaxed);
     firstDiscontinuityFrame_.store(0, std::memory_order_relaxed);
     firstDiscontinuityQpc100ns_.store(0, std::memory_order_relaxed);
@@ -188,6 +189,8 @@ WindowsLoopbackCapture::Snapshot WindowsLoopbackCapture::getSnapshot() const {
     result.startQpc = startQpc_.load(std::memory_order_relaxed);
     result.qpcFrequency = qpcFrequency_.load(std::memory_order_relaxed);
     result.firstPacketQpc100ns = firstPacketQpc100ns_.load(std::memory_order_relaxed);
+    result.firstPacketDiscontinuity =
+        firstPacketDiscontinuity_.load(std::memory_order_relaxed);
     result.firstDiscontinuityAvailable =
         firstDiscontinuityRecorded_.load(std::memory_order_acquire);
     result.firstDiscontinuityFrame =
@@ -354,6 +357,7 @@ void WindowsLoopbackCapture::run(int maximumDurationSeconds) noexcept {
 
     const uint64_t frameLimit = static_cast<uint64_t>(rate) *
                                 static_cast<uint64_t>(maximumDurationSeconds + 2);
+    bool firstPacketSeen = false;
     bool keepRunning = true;
     while (keepRunning && !stopRequested_.load(std::memory_order_acquire) &&
            capturedFrames_.load(std::memory_order_relaxed) < frameLimit) {
@@ -383,7 +387,16 @@ void WindowsLoopbackCapture::run(int maximumDurationSeconds) noexcept {
                 break;
             }
 
-            if ((bufferFlags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) {
+            const bool packetHasDiscontinuity =
+                (bufferFlags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
+            if (!firstPacketSeen) {
+                // WASAPI may flag the first packet because capture starts in the
+                // middle of an already-running render stream. This is a stream-start
+                // condition, not a gap inside the samples recorded by this capture.
+                firstPacketSeen = true;
+                firstPacketDiscontinuity_.store(packetHasDiscontinuity,
+                                                std::memory_order_relaxed);
+            } else if (packetHasDiscontinuity) {
                 discontinuities_.fetch_add(1, std::memory_order_relaxed);
                 bool expectedNoDiscontinuity = false;
                 if (firstDiscontinuityRecorded_.compare_exchange_strong(

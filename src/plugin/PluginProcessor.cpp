@@ -638,6 +638,9 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     report->setProperty("wasapi_loopback_duration_seconds",
         loopbackSampleRate > 0
             ? static_cast<double>(loopbackSnapshot.capturedFrames) / loopbackSampleRate : 0.0);
+    report->setProperty("wasapi_loopback_endpoint_id", loopbackSnapshot.endpointId);
+    report->setProperty("wasapi_loopback_first_packet_discontinuity",
+                        loopbackSnapshot.firstPacketDiscontinuity);
     report->setProperty("wasapi_loopback_discontinuities",
                         static_cast<int64_t>(loopbackSnapshot.discontinuities));
     report->setProperty("wasapi_loopback_timestamp_errors",
@@ -696,10 +699,11 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
         "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n"
         "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n"
-        "- diagnostic_report.json records the first internal callback QPC, WASAPI first-packet QPC offset, and the first WASAPI discontinuity's frame position/time.\n\n"
+        "- diagnostic_report.json includes the default WASAPI endpoint ID and separately reports a discontinuity flag on the first packet versus gaps inside the captured stream.\n\n"
         "WASAPI LOOPBACK NOTES\n"
         "The capture waits briefly for WASAPI to start before enabling the internal WAV capture.\n"
-        "The reported first-packet offset is an approximate clock-domain alignment aid, not an analogue round-trip latency measurement.\n"
+        "A discontinuity flag on the first packet is reported separately: capture may begin midway through the already-running render stream. The discontinuity counter therefore counts only later gaps inside the recorded interval.\n"
+        "The reported first-packet QPC offset is an approximate packet-clock timestamp, not waveform alignment or analogue playback/round-trip latency.\n"
         "The loopback WAV is the Windows shared-mode digital render mix before the DAC. It may include audio\n"
         "from other applications. Exclusive-mode-only devices or unavailable render endpoints may not\n"
         "support this capture; diagnostic_report.json records the reason. This is not an analogue recording\n"

@@ -65,6 +65,7 @@ private:
     void refreshTelemetry();
 
     void showDiagnosticsMenu();
+    void showAudioDeviceSettings();
     void startDiagnosticTest();
     void refreshDiagnosticStatus();
     void setDiagnosticUiLocked(bool locked);

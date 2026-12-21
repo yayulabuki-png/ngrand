@@ -491,6 +491,7 @@ void PianoSSMEditor::showDiagnosticsMenu() {
     juce::PopupMenu menu;
     menu.addItem(1, "Run full 10-second audio diagnostic", !running && processor_.isModelReady());
     menu.addItem(2, "Open diagnostic folder");
+    menu.addItem(4, "Audio device / driver settings (WASAPI test)", !running);
     if (running)
         menu.addItem(3, "Cancel diagnostic test");
 
@@ -516,8 +517,39 @@ void PianoSSMEditor::showDiagnosticsMenu() {
                 safeThis->diagnosticsButton_.setButtonText("DIAGNOSTICS");
                 safeThis->statusLabel_.setText("DIAGNOSTIC TEST CANCELLED",
                                                juce::dontSendNotification);
+            } else if (result == 4) {
+                safeThis->showAudioDeviceSettings();
             }
         });
+}
+
+void PianoSSMEditor::showAudioDeviceSettings() {
+    if (!standaloneMode_)
+        return;
+
+    auto* holder = juce::StandalonePluginHolder::getInstance();
+    if (holder == nullptr)
+        return;
+
+    auto selector = std::make_unique<juce::AudioDeviceSelectorComponent>(
+        holder->deviceManager,
+        0, 0,       // no audio inputs
+        2, 2,       // stereo output
+        false, false, true, false);
+    selector->setSize(560, 420);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(selector.release());
+    options.dialogTitle = "Piano-SSM Audio Device Settings";
+    options.dialogBackgroundColour = kPanel;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+    options.launchAsync();
+
+    statusLabel_.setText(
+        "AUDIO SETUP  /  Compare Windows Audio (WASAPI) with DirectSound.",
+        juce::dontSendNotification);
 }
 
 void PianoSSMEditor::setDiagnosticUiLocked(bool locked) {
