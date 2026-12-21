@@ -243,3 +243,16 @@ Measured from the supplied report and WAV files:
 This capture does not show callback underruns or a digital corruption added between the plug-in output and the shared Windows render mix. It does **not** prove the loudspeaker/DAC/analogue path is clean, and it covers only XL / 44.1 kHz. It therefore cannot settle the reported L-versus-XL or 44.1-versus-48 kHz differences. The next controlled check is to use the new **DIAGNOSTICS → Audio device / driver settings** entry, compare the current DirectSound route with the Windows Audio (WASAPI) route at the same 44.1 kHz setting and unchanged 448-sample block, then repeat the diagnostic capture. Do not change model, gain, or buffer size during that A/B test.
 
 The host integration suite now also runs the full A0–C8 / velocity-127 sweep with a 448-sample block for all S/L/XL and 44.1/48 kHz combinations, in addition to the irregular 1537-sample stress block. This is an offline callback test; device playback still requires the user's capture.
+
+
+## 10. One-minute MIDI-file diagnostic mode
+
+The Standalone Diagnostics menu now provides a second capture mode that accepts a Standard MIDI file (`.mid` / `.midi`). The file is parsed off the audio thread. JUCE converts its tempo map and SMPTE timestamps to seconds; channel-voice events from every track are merged in timestamp order and mapped to the active host sample rate.
+
+The default run plays exactly 60 seconds of the chosen file. A file shorter than 60 seconds loops using its MIDI-file end time (with a short safety gap after the last channel event); a longer file is truncated at 60 seconds. At the 60-second boundary, the diagnostic sends pedal-off, All Sound Off and Reset Controllers to all 16 MIDI channels, then captures two more seconds for the piano model's release tail. External/virtual MIDI is suppressed during this controlled run.
+
+The audio callback reads a pre-built immutable event schedule and writes only to the existing fixed-capacity MIDI buffers. File parsing, stable sorting, schedule creation, audio allocation and WAV/CSV export all happen off the real-time audio thread. Files larger than 64 MB, timelines longer than 60 minutes, event counts above 250,000, and files without Note-On events are rejected with an explanation.
+
+The diagnostic folder contains the original selected MIDI file, `midi_event_schedule.csv` (the merged one-loop channel event schedule with sample-frame offsets), the 32-bit float internal WAV, WASAPI loopback WAV when available, callback metrics, and the JSON report. The JSON includes source file type/duration, loop duration, Note-On count, playback/capture duration, completed loop count, number of events injected, dropped MIDI count, callback load and audio statistics. For MIDI mode, the idle metric covers only the interval before the first MIDI event and is not mislabelled as a two-second idle section.
+
+The automated Windows host test writes a small multi-channel MIDI fixture, runs the same parser/scheduler for a one-second smoke test, and verifies the exported source file, schedule, WAV and JSON. The Standalone menu uses the 60-second default.

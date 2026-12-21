@@ -79,8 +79,20 @@ public:
     uint64_t getResamplerResetCount() const noexcept { return resamplerResetCount_.load(std::memory_order_relaxed); }
     int getHostSampleRate() const noexcept { return hostSampleRateDisplay_.load(std::memory_order_relaxed); }
 
-    // Standalone-only automated capture. All allocation and file I/O happen off the audio thread.
+    // Standalone-only automated capture. MIDI parsing, allocation and file I/O are
+    // completed off the audio thread. Short files loop; longer files are truncated.
     bool startDiagnosticTest(juce::String& error);
+    bool startMidiFileDiagnosticTest(const juce::File& midiFile, juce::String& error,
+                                     int playbackSeconds = 60);
+    bool isMidiFileDiagnosticMode() const noexcept {
+        return diagnosticMidiMode_.load(std::memory_order_acquire);
+    }
+    uint64_t getDiagnosticMidiScheduledEvents() const noexcept {
+        return diagnosticMidiScheduledEvents_.load(std::memory_order_relaxed);
+    }
+    uint64_t getDiagnosticMidiLoopsCompleted() const noexcept {
+        return diagnosticMidiLoopsCompleted_.load(std::memory_order_relaxed);
+    }
     void cancelDiagnosticTest() noexcept;
     DiagnosticStatus getDiagnosticStatus() const noexcept {
         return diagnosticStatus_.load(std::memory_order_acquire);
@@ -149,7 +161,28 @@ private:
     std::atomic<uint64_t> realtimeLateCount_{0};
     std::atomic<uint64_t> resamplerResetCount_{0};
 
+    struct DiagnosticMidiEvent {
+        uint64_t sampleFrame = 0; // event offset within one loop at the active host rate
+        uint8_t status = 0, data1 = 0, data2 = 0;
+    };
+    static constexpr size_t kDiagnosticMaxMidiEvents = 250000;
     static constexpr size_t kDiagnosticMaxCallbacks = 65536;
+    bool startDiagnosticCapture(size_t durationSeconds, juce::String& error);
+    std::vector<DiagnosticMidiEvent> diagnosticMidiEvents_; // immutable during capture
+    juce::File diagnosticMidiSourceFile_;
+    double diagnosticMidiFileDurationSeconds_ = 0.0;
+    double diagnosticMidiLoopDurationSeconds_ = 0.0;
+    uint64_t diagnosticMidiLoopDurationFrames_ = 0;
+    uint64_t diagnosticMidiPlaybackFrames_ = 0;
+    uint64_t diagnosticMidiNoteOnCount_ = 0;
+    int diagnosticMidiFileType_ = -1;
+    int diagnosticMidiPlaybackSeconds_ = 0;
+    std::atomic<bool> diagnosticMidiMode_{false};
+    std::atomic<uint64_t> diagnosticMidiScheduledEvents_{0};
+    std::atomic<uint64_t> diagnosticMidiLoopsCompleted_{0};
+    size_t diagnosticMidiEventIndex_ = 0; // audio thread only
+    uint64_t diagnosticMidiLoopIndex_ = 0; // audio thread only
+    bool diagnosticMidiAllSoundsOffSent_ = false; // audio thread only
     std::vector<float> diagnosticAudio_; // interleaved stereo float32; allocated before capture
     std::vector<DiagnosticCallbackRecord> diagnosticRecords_;
     std::atomic<bool> diagnosticCaptureActive_{false};

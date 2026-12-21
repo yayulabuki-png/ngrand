@@ -66,7 +66,9 @@ private:
 
     void showDiagnosticsMenu();
     void showAudioDeviceSettings();
+    void chooseMidiDiagnosticFile();
     void startDiagnosticTest();
+    void startMidiDiagnosticTest(const juce::File& file);
     void refreshDiagnosticStatus();
     void setDiagnosticUiLocked(bool locked);
     juce::File getDiagnosticRootDirectory() const;
@@ -99,6 +101,7 @@ private:
     PianoSSMStatusPanel statusPanel_;
     PianoSSMKeyboard keyboard_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<juce::FileChooser> midiChooser_;
 
     juce::File diagnosticRootDirectory_;
     juce::File lastDiagnosticRunDirectory_;

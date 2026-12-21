@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 
 #include "cpu_features.h"
+#include <juce_audio_basics/midi/juce_MidiFile.h>
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 
 #include <algorithm>
@@ -267,13 +268,196 @@ const juce::String PianoSSMProcessor::getName() const {
 }
 
 bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
+    if (getDiagnosticStatus() == DiagnosticStatus::running) {
+        error = "A diagnostic capture is already running.";
+        return false;
+    }
+
+    diagnosticMidiMode_.store(false, std::memory_order_release);
+    diagnosticMidiEvents_.clear();
+    diagnosticMidiSourceFile_ = juce::File{};
+    diagnosticMidiFileDurationSeconds_ = 0.0;
+    diagnosticMidiLoopDurationSeconds_ = 0.0;
+    diagnosticMidiLoopDurationFrames_ = 0;
+    diagnosticMidiPlaybackFrames_ = 0;
+    diagnosticMidiNoteOnCount_ = 0;
+    diagnosticMidiFileType_ = -1;
+    diagnosticMidiPlaybackSeconds_ = 0;
+    return startDiagnosticCapture(10, error);
+}
+
+bool PianoSSMProcessor::startMidiFileDiagnosticTest(const juce::File& midiFile,
+                                                     juce::String& error,
+                                                     int playbackSeconds) {
+    if (getDiagnosticStatus() == DiagnosticStatus::running) {
+        error = "A diagnostic capture is already running.";
+        return false;
+    }
+    if (!isModelReady()) {
+        error = "Load and apply a model before starting diagnostics.";
+        return false;
+    }
+    if (playbackSeconds < 1 || playbackSeconds > 60) {
+        error = "MIDI diagnostic playback duration must be between 1 and 60 seconds.";
+        return false;
+    }
+    if (!midiFile.existsAsFile() ||
+        (midiFile.getFileExtension().compareIgnoreCase(".mid") != 0 &&
+         midiFile.getFileExtension().compareIgnoreCase(".midi") != 0)) {
+        error = "Choose a valid Standard MIDI file (.mid or .midi).";
+        return false;
+    }
+    constexpr int64_t kMaxMidiFileBytes = 64ll * 1024ll * 1024ll;
+    if (midiFile.getSize() <= 0 || midiFile.getSize() > kMaxMidiFileBytes) {
+        error = "The MIDI file is empty or exceeds the 64 MB diagnostic limit.";
+        return false;
+    }
+
+    // Parse/merge tracks off the audio thread. JUCE applies the tempo map and handles
+    // both ticks-per-quarter-note and SMPTE time formats before sample-frame mapping.
+    juce::FileInputStream midiStream(midiFile);
+    if (!midiStream.openedOk()) {
+        error = "Cannot open the selected MIDI file.";
+        return false;
+    }
+    juce::MidiFile midi;
+    int midiFileType = -1;
+    if (!midi.readFrom(midiStream, true, &midiFileType) ||
+        midi.getNumTracks() <= 0 || midi.getTimeFormat() == 0) {
+        error = "The selected file is not a readable Standard MIDI file.";
+        return false;
+    }
+    midi.convertTimestampTicksToSeconds();
+
+    const int rate = hostSampleRateDisplay_.load(std::memory_order_relaxed);
+    if (rate < 8000 || rate > 192000) {
+        error = "The active audio sample rate is not available.";
+        return false;
+    }
+
+    struct ParsedEvent {
+        double timeSeconds = 0.0;
+        uint8_t status = 0, data1 = 0, data2 = 0;
+    };
+    std::vector<ParsedEvent> parsedEvents;
+    uint64_t noteOnCount = 0;
+    double latestEventSeconds = 0.0;
+    try {
+        for (int trackIndex = 0; trackIndex < midi.getNumTracks(); ++trackIndex) {
+            const auto* track = midi.getTrack(trackIndex);
+            if (track == nullptr)
+                continue;
+            for (int eventIndex = 0; eventIndex < track->getNumEvents(); ++eventIndex) {
+                const auto* event = track->getEventPointer(eventIndex);
+                if (event == nullptr)
+                    continue;
+                const auto& message = event->message;
+                const auto* raw = message.getRawData();
+                const int rawBytes = message.getRawDataSize();
+                if (raw == nullptr || rawBytes < 2)
+                    continue;
+
+                const uint8_t status = raw[0];
+                // Only MIDI 1.0 channel voice messages drive this piano model.
+                // Meta, SysEx and system-common/realtime messages are not synth inputs.
+                if (status < 0x80u || status >= 0xf0u)
+                    continue;
+
+                double timeSeconds = message.getTimeStamp();
+                if (!std::isfinite(timeSeconds) || timeSeconds < -1.0e-9)
+                    continue;
+                timeSeconds = std::max(0.0, timeSeconds);
+                const uint8_t data1 = static_cast<uint8_t>(raw[1] & 0x7fu);
+                const uint8_t data2 = rawBytes > 2
+                    ? static_cast<uint8_t>(raw[2] & 0x7fu) : uint8_t{0};
+
+                if ((status & 0xf0u) == 0x90u && data2 != 0)
+                    ++noteOnCount;
+                latestEventSeconds = std::max(latestEventSeconds, timeSeconds);
+                parsedEvents.push_back({timeSeconds, status, data1, data2});
+                if (parsedEvents.size() > kDiagnosticMaxMidiEvents) {
+                    error = "The MIDI file contains more than 250,000 channel events.";
+                    return false;
+                }
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        error = "Not enough memory to parse the selected MIDI file.";
+        return false;
+    }
+
+    if (parsedEvents.empty() || noteOnCount == 0) {
+        error = "The MIDI file contains no playable Note-On events.";
+        return false;
+    }
+
+    std::stable_sort(parsedEvents.begin(), parsedEvents.end(),
+        [](const ParsedEvent& a, const ParsedEvent& b) {
+            return a.timeSeconds < b.timeSeconds;
+        });
+
+    const double fileDurationSeconds = midi.getLastTimestamp();
+    const double loopDurationSeconds = std::max(
+        0.5, std::max(fileDurationSeconds, latestEventSeconds + 0.25));
+    if (!std::isfinite(fileDurationSeconds) || !std::isfinite(loopDurationSeconds) ||
+        loopDurationSeconds > 3600.0) {
+        error = "The MIDI file has an invalid or excessively long timeline (maximum 60 minutes).";
+        return false;
+    }
+
+    const uint64_t loopFrames = static_cast<uint64_t>(
+        std::llround(loopDurationSeconds * static_cast<double>(rate)));
+    if (loopFrames == 0) {
+        error = "The MIDI file has no usable playback duration.";
+        return false;
+    }
+
+    std::vector<DiagnosticMidiEvent> scheduledEvents;
+    try {
+        scheduledEvents.reserve(parsedEvents.size());
+        for (const auto& event : parsedEvents) {
+            const double framePosition = event.timeSeconds * static_cast<double>(rate);
+            if (!std::isfinite(framePosition) || framePosition < 0.0 ||
+                framePosition >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
+                error = "The MIDI file contains an event outside the supported timeline.";
+                return false;
+            }
+            scheduledEvents.push_back({
+                static_cast<uint64_t>(std::llround(framePosition)),
+                event.status, event.data1, event.data2
+            });
+        }
+    } catch (const std::bad_alloc&) {
+        error = "Not enough memory to prepare the MIDI event schedule.";
+        return false;
+    }
+
+    diagnosticMidiEvents_ = std::move(scheduledEvents);
+    diagnosticMidiSourceFile_ = midiFile;
+    diagnosticMidiFileDurationSeconds_ = fileDurationSeconds;
+    diagnosticMidiLoopDurationSeconds_ = loopDurationSeconds;
+    diagnosticMidiLoopDurationFrames_ = loopFrames;
+    diagnosticMidiPlaybackSeconds_ = playbackSeconds;
+    diagnosticMidiPlaybackFrames_ = static_cast<uint64_t>(rate) *
+                                     static_cast<uint64_t>(playbackSeconds);
+    diagnosticMidiNoteOnCount_ = noteOnCount;
+    diagnosticMidiFileType_ = midiFileType;
+    diagnosticMidiMode_.store(true, std::memory_order_release);
+
+    // Capture two seconds beyond MIDI playback so note releases and the final
+    // all-channel sound-off transition can be measured.
+    return startDiagnosticCapture(static_cast<size_t>(playbackSeconds) + 2u, error);
+}
+
+bool PianoSSMProcessor::startDiagnosticCapture(size_t durationSeconds, juce::String& error) {
     if (!isModelReady()) {
         error = "Load and apply a model before starting diagnostics.";
         return false;
     }
     const int rate = hostSampleRateDisplay_.load(std::memory_order_relaxed);
-    if (rate < 8000 || rate > 192000) {
-        error = "The active audio sample rate is not available.";
+    if (rate < 8000 || rate > 192000 || durationSeconds == 0 ||
+        durationSeconds > 62) {
+        error = "The active audio sample rate or diagnostic duration is not available.";
         return false;
     }
 
@@ -282,8 +466,8 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     diagnosticCaptureActive_.store(false, std::memory_order_release);
     while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
         std::this_thread::yield();
+    loopbackCapture_.stop();
 
-    constexpr size_t durationSeconds = 10;
     const size_t targetFrames = static_cast<size_t>(rate) * durationSeconds;
     try {
         diagnosticAudio_.assign(targetFrames * 2u, 0.0f);
@@ -302,6 +486,11 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     diagnosticCallbackRecordCount_.store(0, std::memory_order_relaxed);
     diagnosticHostFramePosition_ = 0;
     diagnosticCueIndex_ = 0;
+    diagnosticMidiEventIndex_ = 0;
+    diagnosticMidiLoopIndex_ = 0;
+    diagnosticMidiAllSoundsOffSent_ = false;
+    diagnosticMidiScheduledEvents_.store(0, std::memory_order_relaxed);
+    diagnosticMidiLoopsCompleted_.store(0, std::memory_order_relaxed);
 
     // Each run starts with clean, test-scoped counters.
     realtimeLoadPercent_.store(0.0f, std::memory_order_relaxed);
@@ -311,8 +500,6 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     midiEventCount_.store(0, std::memory_order_relaxed);
     lastMidiEvent_.store(0, std::memory_order_relaxed);
     outputPeak_.store(0.0f, std::memory_order_relaxed);
-    // The first diagnostic callback resets the complete SSM state and resampler.
-    // A MIDI-only reset leaves previous note-release tails in the supposed idle baseline.
     diagnosticStateResetDone_.store(false, std::memory_order_relaxed);
     diagnosticFirstCallbackQpc_.store(0, std::memory_order_relaxed);
     diagnosticQpcFrequency_.store(0, std::memory_order_relaxed);
@@ -320,10 +507,10 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
 
     if (juce::StandalonePluginHolder::getInstance() != nullptr) {
         juce::String loopbackStartError;
-        if (loopbackCapture_.start(static_cast<int>(durationSeconds), loopbackStartError)) {
-            // WASAPI initialization runs on its own worker. Wait off the audio thread
-            // until the stream is live so the loopback does not silently miss the
-            // beginning of the internal diagnostic capture.
+        // WindowsLoopbackCapture adds two seconds to this duration, matching the
+        // internal post-playback release tail (and caps its argument at 60 seconds).
+        const size_t loopbackDuration = std::min<size_t>(durationSeconds, 60u);
+        if (loopbackCapture_.start(static_cast<int>(loopbackDuration), loopbackStartError)) {
             loopbackCapture_.waitUntilStarted(1500);
         }
     }
@@ -367,6 +554,7 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
 
     const size_t frames = diagnosticCapturedFrames_.load(std::memory_order_acquire);
     const int sampleRate = diagnosticSampleRate_.load(std::memory_order_relaxed);
+    const bool midiMode = diagnosticMidiMode_.load(std::memory_order_acquire);
     if (!diagnosticStateResetDone_.load(std::memory_order_acquire)) {
         error = "The diagnostic audio engine was not reset before capture.";
         return false;
@@ -384,6 +572,38 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     if (!writeFloatStereoWav(wavFile, diagnosticAudio_.data(), frames, sampleRate)) {
         error = "Failed to write the diagnostic WAV file.";
         return false;
+    }
+
+    juce::File midiSourceCopy;
+    juce::File midiScheduleFile;
+    bool midiSourceCopied = false;
+    bool midiScheduleSaved = false;
+    if (midiMode) {
+        midiSourceCopy = runDirectory.getChildFile("input_midi_original.mid");
+        midiSourceCopied = diagnosticMidiSourceFile_.copyFileTo(midiSourceCopy);
+        if (!midiSourceCopied) {
+            error = "Could not copy the selected MIDI file into the diagnostic package.";
+            return false;
+        }
+
+        midiScheduleFile = runDirectory.getChildFile("midi_event_schedule.csv");
+        juce::String midiCsv(
+            "event_index,loop_relative_seconds,loop_relative_host_frame,status_hex,channel,data1,data2\n");
+        for (size_t i = 0; i < diagnosticMidiEvents_.size(); ++i) {
+            const auto& event = diagnosticMidiEvents_[i];
+            const int channel = (event.status & 0x0fu) + 1;
+            midiCsv += juce::String(static_cast<int64_t>(i)) + "," +
+                juce::String(static_cast<double>(event.sampleFrame) / sampleRate, 9) + "," +
+                juce::String(static_cast<int64_t>(event.sampleFrame)) + "," +
+                juce::String::toHexString(static_cast<int>(event.status)).paddedLeft('0', 2) + "," +
+                juce::String(channel) + "," + juce::String(static_cast<int>(event.data1)) + "," +
+                juce::String(static_cast<int>(event.data2)) + "\n";
+        }
+        midiScheduleSaved = midiScheduleFile.replaceWithText(midiCsv);
+        if (!midiScheduleSaved) {
+            error = "Could not write midi_event_schedule.csv.";
+            return false;
+        }
     }
 
     const auto loopbackSnapshot = loopbackCapture_.getSnapshot();
@@ -485,7 +705,12 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     double leftMean = 0.0, rightMean = 0.0;
     double idleLeftPeak = 0.0, idleRightPeak = 0.0, totalPeak = 0.0;
     uint64_t nonFiniteSamples = 0, clippedSamples = 0;
-    const size_t idleFrames = juce::jmin(frames, static_cast<size_t>(sampleRate) * 2u);
+    // A MIDI-file run may begin with music immediately. Only the interval before
+    // its first event is an idle measurement; do not label active music as idle.
+    const size_t idleFrames = midiMode
+        ? juce::jmin(frames, diagnosticMidiEvents_.empty()
+              ? size_t{0} : static_cast<size_t>(diagnosticMidiEvents_.front().sampleFrame))
+        : juce::jmin(frames, static_cast<size_t>(sampleRate) * 2u);
     for (size_t i = 0; i < frames; ++i) {
         const double left = diagnosticAudio_[i * 2u];
         const double right = diagnosticAudio_[i * 2u + 1u];
@@ -581,6 +806,36 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
                         diagnosticStateResetDone_.load(std::memory_order_relaxed));
     report->setProperty("recorded_frames", static_cast<int64_t>(frames));
     report->setProperty("recorded_duration_seconds", static_cast<double>(frames) / sampleRate);
+    report->setProperty("diagnostic_mode", midiMode ? "midi_file_playback" : "built_in_probe_sequence");
+    report->setProperty("midi_source_file_name",
+                        midiMode ? diagnosticMidiSourceFile_.getFileName() : juce::String());
+    report->setProperty("midi_source_copy_file",
+                        midiSourceCopied ? midiSourceCopy.getFileName() : juce::String());
+    report->setProperty("midi_schedule_csv_file",
+                        midiScheduleSaved ? midiScheduleFile.getFileName() : juce::String());
+    report->setProperty("midi_file_type", midiMode ? diagnosticMidiFileType_ : -1);
+    report->setProperty("midi_file_duration_seconds",
+                        midiMode ? diagnosticMidiFileDurationSeconds_ : 0.0);
+    report->setProperty("midi_loop_duration_seconds",
+                        midiMode ? diagnosticMidiLoopDurationSeconds_ : 0.0);
+    report->setProperty("midi_playback_duration_seconds",
+                        midiMode ? diagnosticMidiPlaybackSeconds_ : 0);
+    report->setProperty("midi_capture_duration_seconds",
+                        midiMode ? static_cast<double>(frames) / sampleRate : 0.0);
+    report->setProperty("midi_file_channel_event_count",
+                        midiMode ? static_cast<int64_t>(diagnosticMidiEvents_.size()) : 0);
+    report->setProperty("midi_file_note_on_count",
+                        midiMode ? static_cast<int64_t>(diagnosticMidiNoteOnCount_) : 0);
+    report->setProperty("midi_loops_completed",
+                        midiMode ? static_cast<int64_t>(
+                            diagnosticMidiLoopsCompleted_.load(std::memory_order_relaxed)) : 0);
+    report->setProperty("midi_events_scheduled",
+                        midiMode ? static_cast<int64_t>(
+                            diagnosticMidiScheduledEvents_.load(std::memory_order_relaxed)) : 0);
+    report->setProperty("idle_measurement_basis",
+                        midiMode ? "pre_first_midi_event" : "first_two_seconds_after_reset");
+    report->setProperty("idle_measurement_duration_seconds",
+                        static_cast<double>(idleFrames) / sampleRate);
     report->setProperty("model_size", pssm::modelSizeName(getSelectedSize()));
     report->setProperty("model_sample_rate_hz", getSelectedSampleRate());
     report->setProperty("model_year_head", static_cast<int>(getSelectedYear()));
@@ -680,25 +935,37 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         return false;
     }
 
-    const juce::String readme =
+    juce::String readme =
         "PIANO-SSM STANDALONE DIAGNOSTIC PACKAGE\n"
         "=======================================\n\n"
         "This folder contains the audio produced by the plugin's actual Standalone audio callback.\n"
         "The WAV is the digital output after the plugin's model resampling and master gain, before\n"
-        "the Windows audio driver / DAC. It does not record the analogue output of the speakers.\n\n"
-        "TEST SEQUENCE (10 seconds total)\n"
-        "0.0 - 2.0 s: clean zero-MIDI baseline after a full SSM + resampler reset\n"
-        "2.0 - 5.7 s: C2, C4 and C6 single-note probes\n"
-        "5.9 - 7.2 s: C3-E3-G3 chord\n"
-        "7.6 - 8.55 s: short C4-E4-G4 notes\n"
-        "8.55 - 10.0 s: release tail / idle\n\n"
-        "FILES\n"
+        "the Windows audio driver / DAC. It does not record the analogue output of the speakers.\n\n";
+    if (midiMode) {
+        readme += "TEST SEQUENCE (MIDI file)\n"
+                  "0 - " + juce::String(diagnosticMidiPlaybackSeconds_) +
+                  " s: selected MIDI file rendered with its tempo map and channel-voice tracks.\n"
+                  "Short files loop until the playback limit; longer files stop at that limit.\n"
+                  "All channels are released at the end; the following 2 seconds capture the release tail.\n"
+                  "The original MIDI and its merged event schedule are included.\n\n";
+    } else {
+        readme += "TEST SEQUENCE (10 seconds total)\n"
+                  "0.0 - 2.0 s: clean zero-MIDI baseline after a full SSM + resampler reset\n"
+                  "2.0 - 5.7 s: C2, C4 and C6 single-note probes\n"
+                  "5.9 - 7.2 s: C3-E3-G3 chord\n"
+                  "7.6 - 8.55 s: short C4-E4-G4 notes\n"
+                  "8.55 - 10.0 s: release tail / idle\n\n";
+    }
+    readme += "FILES\n"
         "- audio_capture_float32_stereo.wav: 32-bit float stereo WAV at the active host sample rate\n"
-        "- The SSM recurrent state and resampler are reset at the first capture callback, so the idle baseline excludes prior note-release tails.\n"
         "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
         "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
         "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n"
-        "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n"
+        "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n";
+    if (midiMode)
+        readme += "- input_midi_original.mid: exact copy of the selected source file\n"
+                  "- midi_event_schedule.csv: merged channel-voice events with loop-relative timing\n";
+    readme +=
         "- diagnostic_report.json includes the default WASAPI endpoint ID and separately reports a discontinuity flag on the first packet versus gaps inside the captured stream.\n\n"
         "WASAPI LOOPBACK NOTES\n"
         "The capture waits briefly for WASAPI to start before enabling the internal WAV capture.\n"
@@ -879,10 +1146,11 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
         int eventCount = 0;
         uint32_t eventOrder = 0;
-        auto addEvent = [&](int sourceOffset, uint8_t status, uint8_t data1, uint8_t data2) {
+        auto addEvent = [&](int sourceOffset, uint8_t status,
+                            uint8_t data1, uint8_t data2) -> bool {
             if (eventCount >= kMaxMidiEvents) {
                 droppedMidiEvents_.fetch_add(1, std::memory_order_relaxed);
-                return;
+                return false;
             }
             queuedMidiEvents_[static_cast<size_t>(eventCount++)] =
                 {sourceOffset, eventOrder++, status, data1, data2};
@@ -890,6 +1158,7 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
                                  (static_cast<uint32_t>(data1) << 8) |
                                   static_cast<uint32_t>(data2), std::memory_order_relaxed);
             midiEventCount_.fetch_add(1, std::memory_order_relaxed);
+            return true;
         };
 
         const int channelFilter = midiChannelFilter_.load(std::memory_order_relaxed);
@@ -935,31 +1204,82 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
 
         if (diagnosticGuard.enabled) {
-            static constexpr DiagnosticCue cues[] = {
-                {2000, 0x90, 36, 100}, {2850, 0x80, 36, 0}, // C2
-                {3300, 0x90, 60, 100}, {4150, 0x80, 60, 0}, // C4
-                {4600, 0x90, 84, 100}, {5450, 0x80, 84, 0}, // C6
-                {5900, 0x90, 48, 92}, {5900, 0x90, 52, 92}, {5900, 0x90, 55, 92},
-                {7150, 0x80, 48, 0},  {7150, 0x80, 52, 0},  {7150, 0x80, 55, 0},
-                {7600, 0x90, 60, 92}, {7850, 0x80, 60, 0},
-                {7950, 0x90, 64, 92}, {8200, 0x80, 64, 0},
-                {8300, 0x90, 67, 92}, {8550, 0x80, 67, 0}
-            };
             const uint64_t hostBlockStart = diagnosticHostFramePosition_ +
                                             static_cast<uint64_t>(blockStart);
             const uint64_t hostBlockEnd = hostBlockStart + static_cast<uint64_t>(blockSamples);
-            const uint64_t testRate = static_cast<uint64_t>(
-                diagnosticSampleRate_.load(std::memory_order_relaxed));
-            while (diagnosticCueIndex_ < std::size(cues)) {
-                const auto& cue = cues[diagnosticCueIndex_];
-                const uint64_t cueFrame = testRate * cue.timeMs / 1000u;
-                if (cueFrame >= hostBlockEnd) break;
-                if (cueFrame >= hostBlockStart) {
-                    const int cueOffset = static_cast<int>(cueFrame - hostBlockStart);
-                    addEvent(hostToSource_[static_cast<size_t>(cueOffset)],
-                             cue.status, cue.note, cue.velocity);
+
+            if (diagnosticMidiMode_.load(std::memory_order_relaxed)) {
+                // The pre-parsed, sorted MIDI schedule is immutable during capture.
+                // Only fixed-size event buffers and indices are touched on this thread.
+                const uint64_t loopFrames = diagnosticMidiLoopDurationFrames_;
+                const uint64_t playbackFrames = diagnosticMidiPlaybackFrames_;
+                while (loopFrames > 0 && !diagnosticMidiEvents_.empty()) {
+                    if (diagnosticMidiEventIndex_ >= diagnosticMidiEvents_.size()) {
+                        diagnosticMidiEventIndex_ = 0;
+                        ++diagnosticMidiLoopIndex_;
+                        diagnosticMidiLoopsCompleted_.store(
+                            diagnosticMidiLoopIndex_, std::memory_order_relaxed);
+                    }
+
+                    const auto& midiEvent = diagnosticMidiEvents_[diagnosticMidiEventIndex_];
+                    const uint64_t eventFrame =
+                        diagnosticMidiLoopIndex_ * loopFrames + midiEvent.sampleFrame;
+                    if (eventFrame >= playbackFrames || eventFrame >= hostBlockEnd)
+                        break;
+
+                    if (eventFrame >= hostBlockStart) {
+                        const int hostOffset = static_cast<int>(eventFrame - hostBlockStart);
+                        if (addEvent(hostToSource_[static_cast<size_t>(hostOffset)],
+                                     midiEvent.status, midiEvent.data1, midiEvent.data2)) {
+                            diagnosticMidiScheduledEvents_.fetch_add(
+                                1, std::memory_order_relaxed);
+                        }
+                    }
+                    ++diagnosticMidiEventIndex_;
                 }
-                ++diagnosticCueIndex_;
+
+                // At the exact end of the one-minute run, release sustain/sostenuto,
+                // silence each channel and reset controllers. Two more seconds are
+                // then recorded to capture the natural recurrent release tail.
+                const uint64_t stopFrame = playbackFrames;
+                if (!diagnosticMidiAllSoundsOffSent_ &&
+                    stopFrame >= hostBlockStart && stopFrame < hostBlockEnd) {
+                    const int hostOffset = static_cast<int>(stopFrame - hostBlockStart);
+                    const int sourceOffset = hostToSource_[static_cast<size_t>(hostOffset)];
+                    for (int channel = 0; channel < 16; ++channel) {
+                        const uint8_t status = static_cast<uint8_t>(0xb0u | channel);
+                        addEvent(sourceOffset, status, 64, 0);
+                        addEvent(sourceOffset, status, 66, 0);
+                        addEvent(sourceOffset, status, 67, 0);
+                        addEvent(sourceOffset, status, 120, 0);
+                        addEvent(sourceOffset, status, 121, 0);
+                    }
+                    diagnosticMidiAllSoundsOffSent_ = true;
+                }
+            } else {
+                static constexpr DiagnosticCue cues[] = {
+                    {2000, 0x90, 36, 100}, {2850, 0x80, 36, 0}, // C2
+                    {3300, 0x90, 60, 100}, {4150, 0x80, 60, 0}, // C4
+                    {4600, 0x90, 84, 100}, {5450, 0x80, 84, 0}, // C6
+                    {5900, 0x90, 48, 92}, {5900, 0x90, 52, 92}, {5900, 0x90, 55, 92},
+                    {7150, 0x80, 48, 0},  {7150, 0x80, 52, 0},  {7150, 0x80, 55, 0},
+                    {7600, 0x90, 60, 92}, {7850, 0x80, 60, 0},
+                    {7950, 0x90, 64, 92}, {8200, 0x80, 64, 0},
+                    {8300, 0x90, 67, 92}, {8550, 0x80, 67, 0}
+                };
+                const uint64_t testRate = static_cast<uint64_t>(
+                    diagnosticSampleRate_.load(std::memory_order_relaxed));
+                while (diagnosticCueIndex_ < std::size(cues)) {
+                    const auto& cue = cues[diagnosticCueIndex_];
+                    const uint64_t cueFrame = testRate * cue.timeMs / 1000u;
+                    if (cueFrame >= hostBlockEnd) break;
+                    if (cueFrame >= hostBlockStart) {
+                        const int cueOffset = static_cast<int>(cueFrame - hostBlockStart);
+                        addEvent(hostToSource_[static_cast<size_t>(cueOffset)],
+                                 cue.status, cue.note, cue.velocity);
+                    }
+                    ++diagnosticCueIndex_;
+                }
             }
         }
 

@@ -302,7 +302,7 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     addAndMakeVisible(midiResetButton_);
     if (standaloneMode_) {
         diagnosticsButton_.setComponentID("secondary");
-        diagnosticsButton_.setTooltip("Run a 10-second audio capture and export diagnostic files beside this application.");
+        diagnosticsButton_.setTooltip("Run a built-in 10-second test or a 60-second test using a selected MIDI file.");
         addAndMakeVisible(diagnosticsButton_);
         diagnosticsButton_.onClick = [this] { showDiagnosticsMenu(); };
     }
@@ -489,7 +489,8 @@ void PianoSSMEditor::showDiagnosticsMenu() {
     const bool running =
         processor_.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running;
     juce::PopupMenu menu;
-    menu.addItem(1, "Run full 10-second audio diagnostic", !running && processor_.isModelReady());
+    menu.addItem(1, "Run built-in 10-second audio diagnostic", !running && processor_.isModelReady());
+    menu.addItem(5, "Run 60-second diagnostic using a MIDI file...", !running && processor_.isModelReady());
     menu.addItem(2, "Open diagnostic folder");
     menu.addItem(4, "Audio device / driver settings (WASAPI test)", !running);
     if (running)
@@ -519,7 +520,29 @@ void PianoSSMEditor::showDiagnosticsMenu() {
                                                juce::dontSendNotification);
             } else if (result == 4) {
                 safeThis->showAudioDeviceSettings();
+            } else if (result == 5) {
+                safeThis->chooseMidiDiagnosticFile();
             }
+        });
+}
+
+void PianoSSMEditor::chooseMidiDiagnosticFile() {
+    if (!standaloneMode_ ||
+        processor_.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running)
+        return;
+
+    midiChooser_ = std::make_unique<juce::FileChooser>(
+        "Select a Standard MIDI file for the 60-second diagnostic",
+        juce::File{}, "*.mid;*.midi");
+    juce::Component::SafePointer<PianoSSMEditor> safeThis(this);
+    midiChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr)
+                return;
+            const auto file = chooser.getResult();
+            if (file.existsAsFile())
+                safeThis->startMidiDiagnosticTest(file);
         });
 }
 
@@ -565,6 +588,33 @@ void PianoSSMEditor::setDiagnosticUiLocked(bool locked) {
     keyboard_.setEnabled(enabled);
 }
 
+void PianoSSMEditor::startMidiDiagnosticTest(const juce::File& file) {
+    if (!standaloneMode_)
+        return;
+    diagnosticRootDirectory_ = getDiagnosticRootDirectory();
+    if (diagnosticRootDirectory_.createDirectory().failed()) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon, "Diagnostics",
+            "Cannot create PianoSSM_Diagnostics beside Piano-SSM.exe.\n"
+            "Please run the application from a folder where you can write files.");
+        return;
+    }
+
+    juce::String error;
+    if (!processor_.startMidiFileDiagnosticTest(file, error, 60)) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon, "MIDI diagnostics", error);
+        return;
+    }
+
+    diagnosticExportHandled_ = false;
+    setDiagnosticUiLocked(true);
+    diagnosticsButton_.setButtonText("MIDI 0%");
+    statusLabel_.setText("MIDI DIAGNOSTIC  /  " + file.getFileName() +
+                         "  /  60 SECONDS PLAY + 2 SECONDS RELEASE",
+                         juce::dontSendNotification);
+}
+
 void PianoSSMEditor::startDiagnosticTest() {
     if (!standaloneMode_)
         return;
@@ -597,7 +647,8 @@ void PianoSSMEditor::refreshDiagnosticStatus() {
 
     const auto state = processor_.getDiagnosticStatus();
     if (state == PianoSSMProcessor::DiagnosticStatus::running) {
-        diagnosticsButton_.setButtonText("TEST " +
+        diagnosticsButton_.setButtonText(
+            (processor_.isMidiFileDiagnosticMode() ? "MIDI " : "TEST ") +
             juce::String(processor_.getDiagnosticProgressPercent()) + "%");
         return;
     }

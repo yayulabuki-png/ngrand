@@ -694,6 +694,115 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
     return ok;
 }
 
+bool runMidiFileDiagnosticSmokeTest(const juce::File& bankFile,
+                                         const juce::File& outputDir,
+                                         std::ofstream& report) {
+    const auto midiFile = outputDir.getChildFile("diagnostic_midi_fixture.mid");
+    midiFile.deleteFile();
+
+    juce::MidiFile sourceMidi;
+    sourceMidi.setTicksPerQuarterNote(960);
+    juce::MidiMessageSequence track;
+    auto addAtTick = [&track](juce::MidiMessage message, double tick) {
+        message.setTimeStamp(tick);
+        track.addEvent(message);
+    };
+    addAtTick(juce::MidiMessage::controllerEvent(1, 64, 127), 0.0);
+    addAtTick(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0.0);
+    addAtTick(juce::MidiMessage::noteOff(1, 60), 240.0);
+    addAtTick(juce::MidiMessage::controllerEvent(1, 64, 0), 300.0);
+    addAtTick(juce::MidiMessage::noteOn(2, 64, static_cast<juce::uint8>(92)), 480.0);
+    addAtTick(juce::MidiMessage::noteOff(2, 64), 720.0);
+    sourceMidi.addTrack(track);
+
+    juce::FileOutputStream midiOutput(midiFile);
+    if (!midiOutput.openedOk() || !sourceMidi.writeTo(midiOutput)) {
+        std::fprintf(stderr, "Could not create the MIDI diagnostic fixture.\n");
+        return false;
+    }
+    midiOutput.flush();
+
+    PianoSSMProcessor processor;
+    juce::String error;
+    bool ok = processor.loadModelBank(bankFile, error) &&
+              processor.selectModel(pssm::ModelSize::S, 44100, 2018, error);
+    if (!ok) {
+        std::fprintf(stderr, "MIDI diagnostic setup failed: %s\n", error.toRawUTF8());
+        return false;
+    }
+
+    constexpr int blockSize = 448;
+    processor.prepareToPlay(44100.0, blockSize);
+    if (!processor.startMidiFileDiagnosticTest(midiFile, error, 1)) {
+        std::fprintf(stderr, "MIDI file diagnostic did not start: %s\n", error.toRawUTF8());
+        return false;
+    }
+
+    juce::AudioBuffer<float> audio(2, blockSize);
+    juce::MidiBuffer incomingMidi;
+    int callbacks = 0;
+    while (processor.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running &&
+           callbacks < 400) {
+        incomingMidi.clear();
+        processor.processBlock(audio, incomingMidi);
+        ++callbacks;
+    }
+
+    const bool completed =
+        processor.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::completed &&
+        processor.getDiagnosticProgressPercent() == 100;
+    const auto packageDir = outputDir.getChildFile("midi_file_diagnostic_smoke_test");
+    const bool saved = completed && processor.saveDiagnosticPackage(packageDir, error);
+    const auto wav = packageDir.getChildFile("audio_capture_float32_stereo.wav");
+    const auto json = packageDir.getChildFile("diagnostic_report.json");
+    const auto schedule = packageDir.getChildFile("midi_event_schedule.csv");
+    const auto sourceCopy = packageDir.getChildFile("input_midi_original.mid");
+
+    juce::String mode;
+    int midiEventCount = 0;
+    int scheduledEvents = 0;
+    int playbackSeconds = 0;
+    double capturedSeconds = 0.0;
+    if (json.existsAsFile()) {
+        const auto parsed = juce::JSON::parse(json.loadFileAsString());
+        if (auto* object = parsed.getDynamicObject()) {
+            mode = object->getProperty("diagnostic_mode").toString();
+            midiEventCount = static_cast<int>(object->getProperty("midi_file_channel_event_count"));
+            scheduledEvents = static_cast<int>(object->getProperty("midi_events_scheduled"));
+            playbackSeconds = static_cast<int>(object->getProperty("midi_playback_duration_seconds"));
+            capturedSeconds = static_cast<double>(object->getProperty("recorded_duration_seconds"));
+        }
+    }
+
+    const bool packageComplete = saved && wav.existsAsFile() && wav.getSize() > 44 &&
+                                 json.existsAsFile() && schedule.existsAsFile() &&
+                                 sourceCopy.existsAsFile();
+    ok = completed && packageComplete && callbacks < 400 &&
+         mode == "midi_file_playback" && midiEventCount >= 6 &&
+         scheduledEvents >= 6 && playbackSeconds == 1 &&
+         capturedSeconds >= 2.99 && processor.getActiveNoteCount() == 0 &&
+         processor.getDroppedMidiEventCount() == 0;
+
+    std::printf("[%s] MIDI-file diagnostic smoke: %d callbacks, captured=%.2f s, "
+                "sourceEvents=%d scheduled=%d loops=%llu, package=%s\n",
+                ok ? "PASS" : "FAIL", callbacks, capturedSeconds, midiEventCount,
+                scheduledEvents,
+                static_cast<unsigned long long>(processor.getDiagnosticMidiLoopsCompleted()),
+                packageComplete ? "saved" : "incomplete");
+    report << "{\"test\":\"midi_file_diagnostic_smoke\","
+           << "\"completed\":" << (completed ? "true" : "false")
+           << ",\"callbacks\":" << callbacks
+           << ",\"source_events\":" << midiEventCount
+           << ",\"scheduled_events\":" << scheduledEvents
+           << ",\"playback_seconds\":" << playbackSeconds
+           << ",\"captured_seconds\":" << capturedSeconds
+           << ",\"loops_completed\":"
+           << processor.getDiagnosticMidiLoopsCompleted()
+           << ",\"package_complete\":" << (packageComplete ? "true" : "false")
+           << ",\"passed\":" << (ok ? "true" : "false") << "}\n";
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -734,6 +843,7 @@ int main(int argc, char** argv) {
     ok &= runToneQualityTest(report);
     ok &= runMidiChannelFilterTest(bankFile, report);
     ok &= runStandaloneDiagnosticCaptureTest(bankFile, outputDir, report);
+    ok &= runMidiFileDiagnosticSmokeTest(bankFile, outputDir, report);
 
     report.close();
     std::printf("%s: host 44.1 kHz -> 48 kHz processor integration\n", ok ? "PASS" : "FAIL");
