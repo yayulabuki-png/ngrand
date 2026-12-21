@@ -443,7 +443,7 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
     if (json.existsAsFile()) {
         const auto parsed = juce::JSON::parse(json.loadFileAsString());
         if (auto* object = parsed.getDynamicObject()) {
-            resetApplied = object->getProperty("diagnostic_state_reset_applied").toBool();
+            resetApplied = object->getProperty("diagnostic_state_reset_applied") == juce::var(true);
             idleRmsDbfs = static_cast<double>(
                 object->getProperty("idle_first_2s_left_rms_dbfs"));
         }
