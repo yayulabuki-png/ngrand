@@ -514,6 +514,19 @@ void PianoSSMEditor::showDiagnosticsMenu() {
         });
 }
 
+void PianoSSMEditor::setDiagnosticUiLocked(bool locked) {
+    const bool enabled = !locked;
+    browseButton_.setEnabled(enabled);
+    sizeBox_.setEnabled(enabled);
+    rateBox_.setEnabled(enabled);
+    yearBox_.setEnabled(enabled);
+    channelBox_.setEnabled(enabled);
+    volumeSlider_.setEnabled(enabled);
+    applyButton_.setEnabled(enabled);
+    midiResetButton_.setEnabled(enabled);
+    keyboard_.setEnabled(enabled);
+}
+
 void PianoSSMEditor::startDiagnosticTest() {
     if (!standaloneMode_)
         return;
@@ -534,6 +547,7 @@ void PianoSSMEditor::startDiagnosticTest() {
     }
 
     diagnosticExportHandled_ = false;
+    setDiagnosticUiLocked(true);
     diagnosticsButton_.setButtonText("TEST 0%");
     statusLabel_.setText("DIAGNOSTIC RUNNING  /  10 SECONDS - DO NOT CHANGE AUDIO SETTINGS",
                          juce::dontSendNotification);
@@ -552,6 +566,7 @@ void PianoSSMEditor::refreshDiagnosticStatus() {
 
     if (state == PianoSSMProcessor::DiagnosticStatus::completed && !diagnosticExportHandled_) {
         diagnosticExportHandled_ = true;
+        setDiagnosticUiLocked(false);
         const auto stamp = juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S");
         lastDiagnosticRunDirectory_ = diagnosticRootDirectory_.getChildFile("Run_" + stamp);
         juce::String error;
@@ -572,11 +587,13 @@ void PianoSSMEditor::refreshDiagnosticStatus() {
     }
 
     if (state == PianoSSMProcessor::DiagnosticStatus::cancelled) {
+        setDiagnosticUiLocked(false);
         diagnosticsButton_.setButtonText("DIAGNOSTICS");
         return;
     }
 
     if (state == PianoSSMProcessor::DiagnosticStatus::failed) {
+        setDiagnosticUiLocked(false);
         diagnosticsButton_.setButtonText("DIAGNOSTICS");
         statusLabel_.setText("DIAGNOSTIC TEST FAILED", juce::dontSendNotification);
     }

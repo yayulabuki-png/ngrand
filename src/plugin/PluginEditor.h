@@ -67,6 +67,7 @@ private:
     void showDiagnosticsMenu();
     void startDiagnosticTest();
     void refreshDiagnosticStatus();
+    void setDiagnosticUiLocked(bool locked);
     juce::File getDiagnosticRootDirectory() const;
 
     PianoSSMProcessor& processor_;
