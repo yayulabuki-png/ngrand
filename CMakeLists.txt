@@ -80,8 +80,12 @@ if(PSSM_BUILD_JUCE_HOSTS)
 
   target_sources(PianoSSMPlugin PRIVATE
     src/plugin/PluginProcessor.cpp
-    src/plugin/PluginEditor.cpp)
+    src/plugin/PluginEditor.cpp
+    src/plugin/WindowsLoopbackCapture.cpp)
   target_include_directories(PianoSSMPlugin PRIVATE src/core src/plugin)
+  if(WIN32)
+    target_link_libraries(PianoSSMPlugin PRIVATE ole32 uuid)
+  endif()
   target_link_libraries(PianoSSMPlugin PRIVATE
     pssm_core
     juce::juce_audio_utils
@@ -100,8 +104,12 @@ if(PSSM_BUILD_JUCE_HOSTS)
     add_executable(pssm_host_tests
       tests/host_test.cpp
       src/plugin/PluginProcessor.cpp
-      src/plugin/PluginEditor.cpp)
+      src/plugin/PluginEditor.cpp
+      src/plugin/WindowsLoopbackCapture.cpp)
     target_include_directories(pssm_host_tests PRIVATE src/core src/plugin)
+    if(WIN32)
+      target_link_libraries(pssm_host_tests PRIVATE ole32 uuid)
+    endif()
     target_link_libraries(pssm_host_tests PRIVATE
       pssm_core
       juce::juce_audio_utils

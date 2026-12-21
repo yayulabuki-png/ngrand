@@ -316,6 +316,11 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     diagnosticStateResetDone_.store(false, std::memory_order_relaxed);
     diagnosticResetPending_.store(true, std::memory_order_release);
 
+    if (juce::JUCEApplicationBase::isStandaloneApp()) {
+        juce::String loopbackStartError;
+        loopbackCapture_.start(static_cast<int>(durationSeconds), loopbackStartError);
+    }
+
     diagnosticStatus_.store(DiagnosticStatus::running, std::memory_order_release);
     diagnosticCaptureActive_.store(true, std::memory_order_release);
     error.clear();
@@ -325,6 +330,7 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
 void PianoSSMProcessor::cancelDiagnosticTest() noexcept {
     const auto previous = diagnosticStatus_.load(std::memory_order_acquire);
     diagnosticCaptureActive_.store(false, std::memory_order_release);
+    loopbackCapture_.stop();
     while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
         std::this_thread::yield();
     diagnosticResetPending_.store(false, std::memory_order_release);
@@ -348,6 +354,7 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     }
 
     diagnosticCaptureActive_.store(false, std::memory_order_release);
+    loopbackCapture_.stop();
     while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
         std::this_thread::yield();
 
@@ -370,6 +377,24 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     if (!writeFloatStereoWav(wavFile, diagnosticAudio_.data(), frames, sampleRate)) {
         error = "Failed to write the diagnostic WAV file.";
         return false;
+    }
+
+    const auto loopbackSnapshot = loopbackCapture_.getSnapshot();
+    std::vector<float> loopbackSamples;
+    int loopbackSampleRate = 0;
+    juce::String loopbackCopyError;
+    const bool loopbackCopied = loopbackSnapshot.attempted &&
+        loopbackCapture_.copyCapturedStereo(loopbackSamples, loopbackSampleRate, loopbackCopyError);
+    juce::File loopbackWavFile;
+    bool loopbackWavSaved = false;
+    if (loopbackCopied) {
+        loopbackWavFile = runDirectory.getChildFile("audio_wasapi_loopback_float32_stereo.wav");
+        loopbackWavSaved = writeFloatStereoWav(loopbackWavFile, loopbackSamples.data(),
+                                                loopbackSamples.size() / 2u, loopbackSampleRate);
+        if (!loopbackWavSaved)
+            loopbackCopyError = "WASAPI capture succeeded, but writing its WAV file failed.";
+    } else if (loopbackSnapshot.attempted && loopbackCopyError.isEmpty()) {
+        loopbackCopyError = loopbackSnapshot.error;
     }
 
     const size_t recordCount = juce::jmin(diagnosticCallbackRecordCount_.load(std::memory_order_acquire),
@@ -579,6 +604,29 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     report->setProperty("wav_format", "WAVE_FORMAT_IEEE_FLOAT, 32-bit, stereo, interleaved");
     report->setProperty("wav_file", wavFile.getFileName());
     report->setProperty("callback_metrics_file", csvFile.getFileName());
+    report->setProperty("wasapi_loopback_attempted", loopbackSnapshot.attempted);
+    report->setProperty("wasapi_loopback_started", loopbackSnapshot.started);
+    report->setProperty("wasapi_loopback_finished", loopbackSnapshot.finished);
+    report->setProperty("wasapi_loopback_wav_saved", loopbackWavSaved);
+    report->setProperty("wasapi_loopback_sample_rate_hz", loopbackSampleRate);
+    report->setProperty("wasapi_loopback_source_channels", loopbackSnapshot.sourceChannels);
+    report->setProperty("wasapi_loopback_captured_frames",
+                        static_cast<int64_t>(loopbackSnapshot.capturedFrames));
+    report->setProperty("wasapi_loopback_duration_seconds",
+        loopbackSampleRate > 0
+            ? static_cast<double>(loopbackSnapshot.capturedFrames) / loopbackSampleRate : 0.0);
+    report->setProperty("wasapi_loopback_discontinuities",
+                        static_cast<int64_t>(loopbackSnapshot.discontinuities));
+    report->setProperty("wasapi_loopback_timestamp_errors",
+                        static_cast<int64_t>(loopbackSnapshot.timestampErrors));
+    report->setProperty("wasapi_loopback_start_qpc",
+                        static_cast<int64_t>(loopbackSnapshot.startQpc));
+    report->setProperty("wasapi_loopback_first_packet_qpc_100ns",
+                        static_cast<int64_t>(loopbackSnapshot.firstPacketQpc100ns));
+    report->setProperty("wasapi_loopback_error",
+                        loopbackCopyError.isNotEmpty() ? loopbackCopyError : loopbackSnapshot.error);
+    report->setProperty("wasapi_loopback_wav_file",
+                        loopbackWavSaved ? loopbackWavFile.getFileName() : juce::String());
 
     const auto jsonFile = runDirectory.getChildFile("diagnostic_report.json");
     if (!jsonFile.replaceWithText(juce::JSON::toString(juce::var(report), true))) {
@@ -603,9 +651,15 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         "- The SSM recurrent state and resampler are reset at the first capture callback, so the idle baseline excludes prior note-release tails.\n"
         "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
         "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
-        "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n\n"
+        "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n"
+        "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n\n"
+        "WASAPI LOOPBACK NOTES\n"
+        "The loopback WAV is the Windows shared-mode digital render mix before the DAC. It may include audio\n"
+        "from other applications. Exclusive-mode-only devices or unavailable render endpoints may not\n"
+        "support this capture; diagnostic_report.json records the reason. This is not an analogue recording\n"
+        "of speakers, amplifier, or cabling.\n\n"
         "The report includes active audio device/backend name, device sample rate, device buffer size and active output names.\n"
-        "Please zip this run folder and upload it unchanged. No MIDI device names or absolute model-bank paths are included.\n";
+        "Please zip this run folder and review audio_device_setup.xml before sharing if it contains MIDI device names.\n";
     const auto readmeFile = runDirectory.getChildFile("README_KO_EN.txt");
     if (!readmeFile.replaceWithText(readme)) {
         error = "Failed to write the diagnostic README.";

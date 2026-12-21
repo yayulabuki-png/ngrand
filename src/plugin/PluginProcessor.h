@@ -4,6 +4,7 @@
 
 #include "model_bank.h"
 #include "synth.h"
+#include "WindowsLoopbackCapture.h"
 
 #include <array>
 #include <atomic>
@@ -160,6 +161,7 @@ private:
     std::atomic<int> diagnosticSampleRate_{44100};
     std::atomic<bool> diagnosticResetPending_{false};
     std::atomic<bool> diagnosticStateResetDone_{false};
+    WindowsLoopbackCapture loopbackCapture_;
     uint64_t diagnosticHostFramePosition_ = 0; // audio thread only while capture is active
     size_t diagnosticCueIndex_ = 0;            // audio thread only while capture is active
 
