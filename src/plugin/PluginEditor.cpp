@@ -228,13 +228,15 @@ void PianoSSMStatusPanel::paint(juce::Graphics& g) {
 
 PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     : AudioProcessorEditor(&processor), processor_(processor), keyboard_(processor) {
+    // Set this before the initial setSize(), because JUCE calls resized() while
+    // establishing the editor bounds. Otherwise the Standalone-only button can
+    // be created later with no bounds until the user manually resizes the window.
+    // The holder exists in the Standalone app and is absent in a VST3 host.
+    standaloneMode_ = juce::StandalonePluginHolder::getInstance() != nullptr;
     setSize(1000, 700);
     setResizable(true, true);
     setResizeLimits(900, 650, 1400, 1000);
     setLookAndFeel(&lookAndFeel_);
-    // Query JUCE's live standalone holder: shared plug-in code may not have the
-    // standalone application entry-point symbol available to isStandaloneApp().
-    standaloneMode_ = juce::StandalonePluginHolder::getInstance() != nullptr;
     diagnosticRootDirectory_ = getDiagnosticRootDirectory();
 
     styleLabel(titleLabel_, "PIANO-SSM", 25.0f, kText, true);
