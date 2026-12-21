@@ -158,6 +158,8 @@ private:
     std::atomic<size_t> diagnosticTargetFrames_{0};
     std::atomic<size_t> diagnosticCallbackRecordCount_{0};
     std::atomic<int> diagnosticSampleRate_{44100};
+    std::atomic<bool> diagnosticResetPending_{false};
+    std::atomic<bool> diagnosticStateResetDone_{false};
     uint64_t diagnosticHostFramePosition_ = 0; // audio thread only while capture is active
     size_t diagnosticCueIndex_ = 0;            // audio thread only while capture is active
 

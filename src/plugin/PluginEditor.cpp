@@ -280,7 +280,7 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
 
     volumeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     volumeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    volumeSlider_.setRange(-60.0, 6.0, 0.1);
+    volumeSlider_.setRange(-60.0, 0.0, 0.1);
     volumeSlider_.setValue(juce::Decibels::gainToDecibels(processor_.getMasterGain(), -60.0f),
                            juce::dontSendNotification);
     volumeSlider_.setDoubleClickReturnValue(true, 0.0);

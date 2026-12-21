@@ -401,12 +401,22 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
 
     constexpr int blockSize = 2560;
     processor.prepareToPlay(44100.0, blockSize);
+
+    juce::AudioBuffer<float> audio(2, blockSize);
+    // Reproduce the real-world case: a note has just been released, but its learned
+    // recurrent tail is still present when the user starts diagnostics.
+    juce::MidiBuffer primeNoteOn;
+    primeNoteOn.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(110)), 0);
+    processor.processBlock(audio, primeNoteOn);
+    juce::MidiBuffer primeNoteOff;
+    primeNoteOff.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    processor.processBlock(audio, primeNoteOff);
+
     if (!processor.startDiagnosticTest(error)) {
         std::fprintf(stderr, "Diagnostic capture did not start: %s\n", error.toRawUTF8());
         return false;
     }
 
-    juce::AudioBuffer<float> audio(2, blockSize);
     juce::MidiBuffer midi;
     int callbacks = 0;
     while (processor.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running &&
@@ -427,11 +437,24 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
     const auto readme = packageDir.getChildFile("README_KO_EN.txt");
     const bool filesExist = saved && wav.existsAsFile() && wav.getSize() > 44 &&
                             json.existsAsFile() && csv.existsAsFile() && readme.existsAsFile();
-    ok = captureCompleted && filesExist && callbacks < 220;
-    std::printf("[%s] Standalone diagnostic capture: %d callbacks, %.2f s, WAV=%s, metrics=%s\n",
+
+    bool resetApplied = false;
+    double idleRmsDbfs = 0.0;
+    if (json.existsAsFile()) {
+        const auto parsed = juce::JSON::parse(json.loadFileAsString());
+        if (auto* object = parsed.getDynamicObject()) {
+            resetApplied = object->getProperty("diagnostic_state_reset_applied").toBool();
+            idleRmsDbfs = static_cast<double>(
+                object->getProperty("idle_first_2s_left_rms_dbfs"));
+        }
+    }
+    const bool idleBaselineIsQuiet = resetApplied && idleRmsDbfs < -80.0;
+    ok = captureCompleted && filesExist && callbacks < 220 && idleBaselineIsQuiet;
+    std::printf("[%s] Standalone diagnostic capture: %d callbacks, %.2f s, "
+                "WAV=%s, reset=%s, idleRms=%.2f dBFS\n",
                 ok ? "PASS" : "FAIL", callbacks,
                 static_cast<double>(processor.getDiagnosticCapturedFrames()) / 44100.0,
-                filesExist ? "saved" : "missing", csv.existsAsFile() ? "saved" : "missing");
+                filesExist ? "saved" : "missing", resetApplied ? "yes" : "no", idleRmsDbfs);
     report << "{\"test\":\"standalone_diagnostic_capture\","
            << "\"completed\":" << (captureCompleted ? "true" : "false")
            << ",\"callbacks\":" << callbacks
@@ -439,6 +462,9 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
            << ",\"wav_saved\":" << (wav.existsAsFile() ? "true" : "false")
            << ",\"json_saved\":" << (json.existsAsFile() ? "true" : "false")
            << ",\"csv_saved\":" << (csv.existsAsFile() ? "true" : "false")
+           << ",\"reset_applied\":" << (resetApplied ? "true" : "false")
+           << ",\"idle_rms_dbfs\":" << idleRmsDbfs
+           << ",\"idle_baseline_quiet\":" << (idleBaselineIsQuiet ? "true" : "false")
            << ",\"passed\":" << (ok ? "true" : "false") << "}\n";
     return ok;
 }

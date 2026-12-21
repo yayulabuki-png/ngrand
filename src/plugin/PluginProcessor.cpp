@@ -311,7 +311,10 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     midiEventCount_.store(0, std::memory_order_relaxed);
     lastMidiEvent_.store(0, std::memory_order_relaxed);
     outputPeak_.store(0.0f, std::memory_order_relaxed);
-    requestMidiReset();
+    // The first diagnostic callback resets the complete SSM state and resampler.
+    // A MIDI-only reset leaves previous note-release tails in the supposed idle baseline.
+    diagnosticStateResetDone_.store(false, std::memory_order_relaxed);
+    diagnosticResetPending_.store(true, std::memory_order_release);
 
     diagnosticStatus_.store(DiagnosticStatus::running, std::memory_order_release);
     diagnosticCaptureActive_.store(true, std::memory_order_release);
@@ -324,6 +327,7 @@ void PianoSSMProcessor::cancelDiagnosticTest() noexcept {
     diagnosticCaptureActive_.store(false, std::memory_order_release);
     while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
         std::this_thread::yield();
+    diagnosticResetPending_.store(false, std::memory_order_release);
     if (previous == DiagnosticStatus::running)
         diagnosticStatus_.store(DiagnosticStatus::cancelled, std::memory_order_release);
     requestMidiReset();
@@ -349,6 +353,10 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
 
     const size_t frames = diagnosticCapturedFrames_.load(std::memory_order_acquire);
     const int sampleRate = diagnosticSampleRate_.load(std::memory_order_relaxed);
+    if (!diagnosticStateResetDone_.load(std::memory_order_acquire)) {
+        error = "The diagnostic audio engine was not reset before capture.";
+        return false;
+    }
     if (frames == 0 || sampleRate <= 0 || diagnosticAudio_.size() < frames * 2u) {
         error = "The diagnostic capture is empty or incomplete.";
         return false;
@@ -521,6 +529,8 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         audioSetupFile.existsAsFile() ? audioSetupFile.getFileName() : juce::String());
     report->setProperty("host_sample_rate_hz", sampleRate);
     report->setProperty("recorded_channels", recordedChannels);
+    report->setProperty("diagnostic_state_reset_applied",
+                        diagnosticStateResetDone_.load(std::memory_order_relaxed));
     report->setProperty("recorded_frames", static_cast<int64_t>(frames));
     report->setProperty("recorded_duration_seconds", static_cast<double>(frames) / sampleRate);
     report->setProperty("model_size", pssm::modelSizeName(getSelectedSize()));
@@ -583,13 +593,14 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         "The WAV is the digital output after the plugin's model resampling and master gain, before\n"
         "the Windows audio driver / DAC. It does not record the analogue output of the speakers.\n\n"
         "TEST SEQUENCE (10 seconds total)\n"
-        "0.0 - 2.0 s: idle / no test MIDI (background-noise baseline)\n"
+        "0.0 - 2.0 s: clean zero-MIDI baseline after a full SSM + resampler reset\n"
         "2.0 - 5.7 s: C2, C4 and C6 single-note probes\n"
         "5.9 - 7.2 s: C3-E3-G3 chord\n"
         "7.6 - 8.55 s: short C4-E4-G4 notes\n"
         "8.55 - 10.0 s: release tail / idle\n\n"
         "FILES\n"
         "- audio_capture_float32_stereo.wav: 32-bit float stereo WAV at the active host sample rate\n"
+        "- The SSM recurrent state and resampler are reset at the first capture callback, so the idle baseline excludes prior note-release tails.\n"
         "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
         "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
         "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n\n"
@@ -635,7 +646,10 @@ bool PianoSSMProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 }
 
 void PianoSSMProcessor::setMasterGain(float linearGain) noexcept {
-    masterGain_.store(juce::jlimit(0.0f, 1.9952623f, linearGain), std::memory_order_relaxed);
+    // Keep the user fader at or below unity. Per-model automatic calibration already
+    // raises quiet models; allowing another +6 dB caused the supplied diagnostic to exceed
+    // 0 dBFS on a three-note chord and clip in the Windows output path.
+    masterGain_.store(juce::jlimit(0.0f, 1.0f, linearGain), std::memory_order_relaxed);
 }
 
 int PianoSSMProcessor::acquireActiveSlot() noexcept {
@@ -688,6 +702,20 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     auto& slot = slots_[static_cast<size_t>(slotIndex)];
+    if (diagnosticGuard.enabled &&
+        diagnosticResetPending_.exchange(false, std::memory_order_acq_rel)) {
+        // Reset on the audio thread at a callback boundary: never touch the live SSM or
+        // interpolator concurrently from the UI/message thread. This removes any held
+        // notes and long release tails before the 2-second idle-noise measurement.
+        slot.synth.reset();
+        slot.resampler.reset();
+        slot.resamplePosition = 1.0;
+        std::fill_n(previousVirtualNotes_, 128, uint8_t(0));
+        for (auto& note : virtualNotes_)
+            note.store(0, std::memory_order_relaxed);
+        lastAudioSlot_ = slotIndex;
+        diagnosticStateResetDone_.store(true, std::memory_order_release);
+    }
     if (midiResetPending_.exchange(false, std::memory_order_acq_rel)) {
         slot.synth.resetMidi(); // clear keys and pedals; the recurrent audio tail continues to decay
         for (auto& note : virtualNotes_) note.store(0, std::memory_order_relaxed);
