@@ -273,6 +273,12 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
         return false;
     }
 
+    // Completion is published just before processBlock returns. Drain its final
+    // audio-thread reader before changing the MIDI vector used by that callback.
+    diagnosticCaptureActive_.store(false, std::memory_order_release);
+    while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
+        std::this_thread::yield();
+
     diagnosticMidiMode_.store(false, std::memory_order_release);
     diagnosticMidiEvents_.clear();
     diagnosticMidiSourceFile_ = juce::File{};
@@ -431,6 +437,13 @@ bool PianoSSMProcessor::startMidiFileDiagnosticTest(const juce::File& midiFile,
         error = "Not enough memory to prepare the MIDI event schedule.";
         return false;
     }
+
+    // The previous diagnostic can have published "completed" while its final
+    // processBlock is still unwinding. Wait on this UI/control thread before
+    // replacing the event vector that the audio thread may just have read.
+    diagnosticCaptureActive_.store(false, std::memory_order_release);
+    while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
+        std::this_thread::yield();
 
     diagnosticMidiEvents_ = std::move(scheduledEvents);
     diagnosticMidiSourceFile_ = midiFile;
