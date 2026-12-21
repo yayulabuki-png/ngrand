@@ -16,3 +16,8 @@
 
 ## Project source code
 - The license of this repository's own source code has not been chosen yet.
+
+
+## JUCE framework
+- Version: 9.0.7 (fetched by CMake from the official juce-framework/JUCE repository)
+- JUCE is distributed under its applicable commercial licence or AGPLv3. Review the current terms before distributing builds: https://juce.com/legal/juce-9-licence/

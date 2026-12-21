@@ -15,8 +15,9 @@ struct LayerArgs {
     double* xreD = nullptr;
     double* ximD = nullptr;
     const float* U = nullptr;      // input rows [Trows][dInPad]; null for layer 0 (constant input over the frame)
-    const float* buRe0 = nullptr;  // layer 0: B*u+b for the current frame [P]
+    const float* buRe0 = nullptr;  // layer 0: B*u+b, shared [P] or per-sample [Trows][P]
     const float* buIm0 = nullptr;
+    int bu0Stride = 0;              // 0 = shared frame vector; P = per-sample frame-input sequence
     float* scrBuRe = nullptr;      // scratch [kMaxChunk][P] (layers > 0)
     float* scrBuIm = nullptr;
     float* Xre = nullptr;          // scratch [kMaxChunk][P]: state trajectory over the block

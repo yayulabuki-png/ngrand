@@ -2,8 +2,13 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   # Upstream sources are pinned so every build is reproducible.
@@ -62,6 +67,10 @@ jobs:
         run: |
           python tools/convert_models.py --pretrained upstream/piano-ssm/pretrained_models --out build/models
 
+      - name: Package selectable model bank
+        run: |
+          python tools/pack_model_bank.py --models build/models --out build/PianoSSM_Bank.pssmb --manifest build/model_bank_manifest.json
+
       - name: Generate golden outputs with the ORIGINAL PyTorch models
         run: |
           python tools/reference_gen.py --upstream upstream/piano-ssm --out build/golden
@@ -70,8 +79,8 @@ jobs:
         with:
           arch: x64
 
-      - name: Configure (CMake, VS 2022, x64)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Configure (CMake, VS 2022, x64, JUCE VST3 + Standalone)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DPSSM_BUILD_JUCE_HOSTS=ON
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel
@@ -112,7 +121,38 @@ jobs:
 
       - name: Engine tests (models, SIMD vs scalar, PyTorch golden, MIDI, phase, real-time)
         run: |
-          build\Release\pssm_tests.exe --models build/models --golden build/golden --report build/test_results.json
+          build\Release\pssm_tests.exe --models build/models --golden build/golden --bank build/PianoSSM_Bank.pssmb --report build/test_results.json
+
+      - name: JUCE host integration (44.1 kHz model to 48 kHz host)
+        run: |
+          build\Release\pssm_host_tests.exe build\PianoSSM_Bank.pssmb build\host_diagnostics
+
+      - name: VST3 bundle scan, instantiation and MIDI render
+        run: |
+          build\\Release\\pssm_vst3_load_test.exe build\\PianoSSMPlugin_artefacts\\Release\\VST3\\Piano-SSM.vst3
+
+      - name: Stage Windows products
+        shell: pwsh
+        run: |
+          $standalone = Get-ChildItem -Path build -Recurse -File -Filter "Piano-SSM.exe" | Select-Object -First 1
+          $vst3 = Get-ChildItem -Path build -Recurse -Directory -Filter "Piano-SSM.vst3" | Select-Object -First 1
+          if ($null -eq $standalone) { throw "Standalone Piano-SSM.exe was not produced" }
+          if ($null -eq $vst3) { throw "VST3 Piano-SSM.vst3 bundle was not produced" }
+          New-Item -ItemType Directory -Force build/release/Standalone | Out-Null
+          New-Item -ItemType Directory -Force build/release/VST3 | Out-Null
+          Copy-Item $standalone.FullName build/release/Standalone/Piano-SSM.exe -Force
+          Copy-Item $vst3.FullName build/release/VST3/Piano-SSM.vst3 -Recurse -Force
+          Copy-Item build/PianoSSM_Bank.pssmb build/release/Standalone/PianoSSM_Bank.pssmb -Force
+          Copy-Item NOTICE.md build/release/NOTICE.md -Force
+          Copy-Item NOTICE.md build/release/Standalone/NOTICE.md -Force
+          Copy-Item README.md build/release/README.md -Force
+          Copy-Item INSTALL_WINDOWS.md build/release/INSTALL_WINDOWS.md -Force
+          $stagedVst3 = Join-Path "build/release/VST3" "Piano-SSM.vst3"
+          $resources = Join-Path $stagedVst3 "Contents/Resources"
+          New-Item -ItemType Directory -Force $resources | Out-Null
+          Copy-Item build/PianoSSM_Bank.pssmb (Join-Path $resources "PianoSSM_Bank.pssmb") -Force
+          Copy-Item NOTICE.md (Join-Path $resources "NOTICE.md") -Force
+          Compress-Archive -Path build/release/* -DestinationPath build/PianoSSM-Windows-x64.zip -Force
 
       - name: Upload results
         if: always()
@@ -125,6 +165,12 @@ jobs:
             build/avx2_disasm.txt
             build/scalar_disasm.txt
             build/models/model_inventory.json
+            build/PianoSSM_Bank.pssmb
+            build/model_bank_manifest.json
+            build/release/**
+            build/PianoSSM-Windows-x64.zip
             build/golden/golden_summary.json
+            build/golden/*.held.*.wav
+            build/host_diagnostics/**
             weights_sha256.txt
           if-no-files-found: warn

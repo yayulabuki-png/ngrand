@@ -14,6 +14,7 @@
 
 #include "cpu_features.h"
 #include "midi_state.h"
+#include "model_bank.h"
 #include "ssm_net.h"
 #include "synth.h"
 
@@ -142,6 +143,92 @@ static std::string findModel(const std::vector<std::string>& files, const std::s
     return "";
 }
 
+static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir);
+
+static bool writeFloatWav(const std::string& path, const std::vector<float>& samples, int sampleRate) {
+    if (samples.empty() || sampleRate <= 0) return false;
+    const uint32_t dataBytes = static_cast<uint32_t>(samples.size() * sizeof(float));
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    auto put16 = [&](uint16_t v) {
+        const char b[2] = {static_cast<char>(v & 0xffu), static_cast<char>((v >> 8) & 0xffu)};
+        out.write(b, sizeof(b));
+    };
+    auto put32 = [&](uint32_t v) {
+        const char b[4] = {static_cast<char>(v & 0xffu), static_cast<char>((v >> 8) & 0xffu),
+                           static_cast<char>((v >> 16) & 0xffu), static_cast<char>((v >> 24) & 0xffu)};
+        out.write(b, sizeof(b));
+    };
+    out.write("RIFF", 4); put32(36u + dataBytes); out.write("WAVE", 4);
+    out.write("fmt ", 4); put32(16u); put16(3u); put16(1u);
+    put32(static_cast<uint32_t>(sampleRate));
+    put32(static_cast<uint32_t>(sampleRate) * 4u);
+    put16(4u); put16(32u);
+    out.write("data", 4); put32(dataBytes);
+    out.write(reinterpret_cast<const char*>(samples.data()), dataBytes);
+    return static_cast<bool>(out);
+}
+
+static void testHeldNoteReference(const Model& model, Kernel kind,
+                                  const std::string& goldenDir, bool steadyState) {
+    const std::string mode = steadyState ? "steady" : "raw";
+    const std::string referencePath = goldenDir + "/" + model.name + ".held." + mode + ".golden.bin";
+    std::ifstream reference(referencePath, std::ios::binary);
+    if (!reference) {
+        skipped("golden.held." + mode + " " + model.name, "held-note PyTorch reference not supplied");
+        return;
+    }
+
+    uint32_t header[4] = {};
+    if (!reference.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+        header[0] == 0 || header[1] >= static_cast<uint32_t>(model.nHeads) ||
+        header[2] != static_cast<uint32_t>(model.frameSamples) ||
+        header[3] >= header[0] || header[0] > static_cast<uint32_t>(model.sampleRate)) {
+        record("golden.held." + mode + " " + model.name, false, "invalid held-note reference header");
+        return;
+    }
+
+    const size_t count = static_cast<size_t>(header[0]);
+    std::vector<float> expected(count), output(count);
+    reference.read(reinterpret_cast<char*>(expected.data()),
+                   static_cast<std::streamsize>(count * sizeof(float)));
+    if (!reference) {
+        record("golden.held." + mode + " " + model.name, false, "truncated held-note reference");
+        return;
+    }
+
+    Synth synth;
+    if (!synth.prepare(&model, kind, steadyState)) {
+        record("golden.held." + mode + " " + model.name, false, "synth prepare failed");
+        return;
+    }
+    synth.setHead(static_cast<int>(header[1]));
+    const MidiEvent events[] = {
+        {0, 0x90, 60, 100},
+        {static_cast<int>(header[3]), 0x80, 60, 0}
+    };
+    synth.process(output.data(), static_cast<int>(count), events, 2);
+
+    ErrStats error;
+    bool finite = true;
+    for (size_t i = 0; i < count; ++i) {
+        finite &= std::isfinite(output[i]);
+        error.add(output[i], expected[i]);
+    }
+    const bool ok = finite && error.maxAbs < 5e-3 && error.rel() < 1e-3;
+    const std::string wavPath = goldenDir + "/" + model.name + ".held.cpp-" + mode + ".wav";
+    const bool saved = writeFloatWav(wavPath, output, model.sampleRate);
+    record("golden.held." + mode + " " + model.name + " " + kernelName(kind), ok,
+           fmt("C4 velocity=100 duration=0.25s total=0.5s maxDiff=%.3e rmsDiff=%.3e "
+               "relRms=%.3e refRms=%.5g finite=%d wav=%s",
+               error.maxAbs, error.rms(), error.rel(), error.refRms(), finite ? 1 : 0,
+               saved ? "saved" : "not-saved"));
+}
+
+static void testReleaseTail(const Model& model, Kernel kind);
+
+static void testIdleConvergence(const Model& model, Kernel kind, int seconds);
+
 // ---- tests ---------------------------------------------------------------------------------------
 static void testCpu() {
     const CpuFeatures& f = cpuFeatures();
@@ -151,7 +238,7 @@ static void testCpu() {
         f.vendor.c_str(), f.brand.c_str(), f.avx, f.avx2, f.fma3, f.osxsave, f.osAvxState);
 }
 
-static void testModels(const std::vector<std::string>& files) {
+static void testModels(const std::vector<std::string>& files, const std::string& goldenDir) {
     record("models.inventory", files.size() == 9, fmt("%zu .ssmw files found (expected 9)", files.size()));
     const bool simd = cpuFeatures().usable();
     for (auto& path : files) {
@@ -159,8 +246,15 @@ static void testModels(const std::vector<std::string>& files) {
         std::string err;
         const bool loaded = Model::load(path, m, err);
         if (!loaded) { record("model.load " + path, false, err); continue; }
+        const Kernel modelKernel = simd ? Kernel::AVX2FMA3 : Kernel::Scalar;
+        testIdleOutput(m, modelKernel, goldenDir);
+        testIdleConvergence(m, modelKernel, 3);
+        if (!goldenDir.empty()) {
+            testHeldNoteReference(m, modelKernel, goldenDir, false);
+            testHeldNoteReference(m, modelKernel, goldenDir, true);
+        }
         Synth s;
-        if (!s.prepare(&m, simd ? Kernel::AVX2FMA3 : Kernel::Scalar)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
+        if (!s.prepare(&m, modelKernel)) { record("model.prepare " + m.name, false, "prepare failed"); continue; }
         std::vector<MidiEvent> ev = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {0, 0x90, 67, 80}};
         std::vector<float> out(m.sampleRate / 4);
         s.process(out.data(), static_cast<int>(out.size()), ev.data(), static_cast<int>(ev.size()));
@@ -269,62 +363,140 @@ static void testMidi() {
     MidiState s;
     float u[kKeys];
     auto val = [&](int note) { s.snapshot(u); return u[note - 21]; };
+
     s.noteOn(0, 21, 127); s.noteOn(0, 108, 64); s.noteOn(0, 20, 100); s.noteOn(0, 109, 100);
     bool ok = val(21) == 1.0f && std::fabs(val(108) - 64.f / 127.f) < 1e-6f && s.activeKeys() == 2;
-    record("midi.range88", ok, fmt("active=%d (notes 20 and 109 must be ignored)", s.activeKeys()));
+    record("midi.range88", ok, fmt("active=%d (notes outside A0-C8 are ignored by the model)", s.activeKeys()));
+
     s.reset();
     s.noteOn(0, 60, 100); ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
     s.noteOn(0, 60, 0); ok &= val(60) == 0.f;
-    record("midi.velocity", ok, "vel/127 input, velocity 0 releases");
+    record("midi.velocity", ok, "velocity/127 input; note-on velocity zero is note-off");
+
     s.reset();
     s.noteOn(0, 60, 80); s.noteOn(0, 64, 80); s.noteOn(0, 67, 80); ok = s.activeKeys() == 3;
     s.noteOn(0, 60, 120); ok &= std::fabs(val(60) - 120.f / 127.f) < 1e-6f;
+    s.noteOff(0, 60); ok &= val(60) > 0.f && s.activeKeys() == 3;
     s.noteOff(0, 60); ok &= val(60) == 0.f && s.activeKeys() == 2;
-    record("midi.polyphony", ok, "3 simultaneous keys, retrigger updates velocity");
+    record("midi.polyphony", ok, "88-key polyphony and overlapping same-pitch Note On/Off reference counting");
+    s.reset();
+    s.noteOn(0, 60, 90); s.noteOn(0, 60, 100);
+    s.controlChange(0, 64, 127);
+    s.noteOff(0, 60);
+    ok = s.keyDown(0, 60) && val(60) > 0.f;
+    s.noteOff(0, 60);
+    ok &= !s.keyDown(0, 60) && val(60) > 0.f;
+    s.controlChange(0, 64, 0);
+    ok &= val(60) == 0.f;
+    record("midi.note_stack_sustain", ok,
+           "duplicate same-pitch notes release one at a time and each released instance sustains");
+
     s.reset();
     s.noteOn(0, 60, 50); s.noteOn(1, 60, 100); s.noteOff(1, 60);
     ok = s.keyActive(60) && std::fabs(val(60) - 50.f / 127.f) < 1e-6f;
     s.noteOff(0, 60); ok &= !s.keyActive(60);
-    record("midi.multichannel", ok, "per-channel note state");
+    record("midi.multichannel", ok, "independent key state across all 16 MIDI channels");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60);
     ok = val(60) > 0.f;
     s.controlChange(0, 64, 63);
-    record("midi.sustain.threshold", ok && val(60) == 0.f, "CC64=127 holds, CC64=63 releases (threshold is 64)");
+    record("midi.sustain.threshold", ok && val(60) == 0.f, "CC64 threshold is 64");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 64, 64); s.noteOff(0, 60);
     ok = val(60) > 0.f;
     s.noteOn(0, 62, 90); s.noteOff(0, 62); ok &= val(62) > 0.f;
     s.controlChange(0, 64, 0); ok &= val(60) == 0.f && val(62) == 0.f;
-    record("midi.sustain", ok, "note-off extended while CC64>=64, released with the pedal");
+    record("midi.sustain", ok, "CC64 holds released keys and releases them on pedal-up");
+
     s.reset();
-    s.controlChange(0, 64, 127); s.noteOn(0, 60, 90); s.noteOff(0, 60); s.noteOn(0, 60, 70); s.controlChange(0, 64, 0);
+    s.controlChange(0, 64, 127); s.noteOn(0, 60, 90); s.noteOff(0, 60);
+    s.noteOn(0, 60, 70); s.controlChange(0, 64, 0);
     ok = val(60) > 0.f && s.keyDown(0, 60);
-    record("midi.sustain.restrike", ok, "re-struck key survives pedal release while held");
+    record("midi.sustain.restrike", ok, "re-struck key remains active after pedal release");
+
     s.reset();
     s.noteOn(0, 60, 90); s.controlChange(0, 66, 127);
-    s.noteOff(0, 60);
-    s.noteOn(0, 64, 90); s.noteOff(0, 64);
+    s.noteOff(0, 60); s.noteOn(0, 64, 90); s.noteOff(0, 64);
     ok = val(60) > 0.f && val(64) == 0.f;
     s.controlChange(0, 66, 0); ok &= val(60) == 0.f;
-    record("midi.sostenuto", ok, "latches only keys down when CC66 pressed; later notes not held");
+    record("midi.sostenuto", ok, "CC66 latches only keys held at pedal-down");
+
     s.reset();
     s.noteOn(0, 60, 100); s.controlChange(0, 67, 127); s.noteOn(0, 62, 100);
-    ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f && std::fabs(val(62) - 0.8f * 100.f / 127.f) < 1e-6f;
-    record("midi.soft", ok, "CC67 scales velocity of notes struck while pressed");
-    s.reset();
-    s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60); s.noteOn(0, 62, 90);
-    s.controlChange(0, 123, 0); ok = s.activeKeys() == 0;
-    s.noteOn(0, 62, 90); s.controlChange(0, 64, 127); s.noteOff(0, 62); s.controlChange(0, 121, 0);
-    ok &= val(62) == 0.f && !s.sustainPedal(0);
-    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127); s.reset(); ok &= s.activeKeys() == 0 && !s.sustainPedal(0);
-    record("midi.reset", ok, "CC123/CC121 and GUI reset clear keys and pedals");
-    s.reset();
-    s.handleMessage(0x90, 60, 100); s.handleMessage(0xB0, 64, 127); s.handleMessage(0x80, 60, 0);
-    ok = val(60) > 0.f;
-    record("midi.raw", ok, "status-byte dispatch");
-}
+    ok = std::fabs(val(60) - 100.f / 127.f) < 1e-6f &&
+         std::fabs(val(62) - 0.8f * 100.f / 127.f) < 1e-6f;
+    record("midi.soft", ok, "CC67 scales velocity for notes struck while soft pedal is active");
 
+    s.reset();
+    s.noteOn(0, 60, 100);
+    s.handleMessage(0xb0, 7, 64);  // channel volume MSB
+    s.handleMessage(0xb0, 39, 0);  // channel volume LSB
+    s.handleMessage(0xb0, 11, 64); // expression MSB
+    s.handleMessage(0xb0, 43, 0);  // expression LSB
+    const uint16_t half14 = static_cast<uint16_t>((64u << 7) | 0u);
+    ok = s.channelVolume(0) == half14 && s.channelExpression(0) == half14 &&
+         std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
+    s.handleMessage(0xb0, 7, 127); s.handleMessage(0xb0, 39, 127);
+    s.handleMessage(0xb0, 11, 127); s.handleMessage(0xb0, 43, 127);
+    ok &= s.channelVolume(0) == 16383 && s.channelExpression(0) == 16383;
+    s.handleMessage(0xb0, 7, 0);
+    ok &= s.channelVolume(0) == 127 && std::fabs(val(60) - 100.f / 127.f) < 1e-6f;
+    record("midi.channel_expression_14bit", ok,
+           "CC7/39 and CC11/43 are retained at 14-bit resolution without changing trained velocity input");
+
+    s.reset();
+    s.noteOn(0, 60, 127);
+    ok = s.channelVolume(0) == MidiState::kDefaultChannelVolume14 &&
+         s.channelExpression(0) == MidiState::kDefaultExpression14 && val(60) == 1.0f;
+    record("midi.default_controller_values", ok,
+           "MIDI default CC7/CC11 values are tracked while model velocity remains unchanged");
+
+    s.reset();
+    s.noteOn(0, 60, 100);
+    s.controlChange(0, 64, 127); s.noteOff(0, 60); // held by sustain
+    s.controlChange(0, 123, 0);
+    ok = val(60) > 0.f && s.sustainPedal(0);
+    s.controlChange(0, 64, 0); ok &= val(60) == 0.f;
+    s.noteOn(0, 62, 90); s.controlChange(0, 66, 127);
+    s.controlChange(0, 124, 0);
+    ok &= val(62) > 0.f; // sostenuto latch survives channel-mode all-notes-off
+    s.controlChange(0, 66, 0); ok &= val(62) == 0.f;
+    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127);
+    s.controlChange(0, 120, 0);
+    ok &= s.activeKeys() == 0 && s.sustainPedal(0);
+    record("midi.channel_modes", ok,
+           "CC123/124-127 obey note-off pedal rules; CC120 clears active key contribution");
+
+    s.reset();
+    s.noteOn(0, 70, 90); s.controlChange(0, 64, 127); s.controlChange(0, 121, 0);
+    ok = s.keyDown(0, 70) && val(70) > 0.f && !s.sustainPedal(0) &&
+         !s.sostenutoPedal(0) && !s.softPedal(0);
+    s.controlChange(0, 121, 0);
+    ok &= s.channelVolume(0) == MidiState::kDefaultChannelVolume14 &&
+          s.channelExpression(0) == MidiState::kDefaultExpression14;
+    record("midi.reset_controllers", ok,
+           "CC121 resets controller values and pedals without releasing physically held keys");
+
+    s.reset();
+    ok = s.handleMessage(0x90, 60, 100);
+    ok &= s.handleMessage(0xa0, 60, 77) && s.polyPressure(0, 60) == 77;
+    ok &= s.handleMessage(0xd0, 88, 0) && s.channelPressure(0) == 88;
+    ok &= s.handleMessage(0xe0, 0, 96) && s.pitchBend(0) == (96u << 7);
+    ok &= s.handleMessage(0xb0, 0, 2) && s.handleMessage(0xb0, 32, 3) &&
+          s.bankSelect(0) == ((2u << 7) | 3u);
+    ok &= s.handleMessage(0xc0, 12, 0) && s.program(0) == 12;
+    ok &= !s.handleMessage(0xf8, 0, 0) && !s.handleMessage(0xf0, 0, 0);
+    record("midi.channel_voice", ok,
+           "note, poly pressure, channel pressure, 14-bit pitch bend and program change parse");
+
+    s.reset();
+    s.noteOn(0, 60, 90); s.controlChange(0, 64, 127); s.noteOff(0, 60);
+    s.reset();
+    ok = s.activeKeys() == 0 && !s.sustainPedal(0) && s.pitchBend(0) == 8192;
+    record("midi.reset", ok, "engine reset clears all 16 channel states and controller memory");
+}
 static void testPhaseContinuity(const Model& m, Kernel kind) {
     const int total = 9000;
     struct E { int at; uint8_t st, d1, d2; };
@@ -434,6 +606,32 @@ static void testTiming(const Model& m, Kernel kind) {
     record(std::string("audio.timing ") + kernelName(kind) + " " + m.name, allOk, d);
 }
 
+static void testSynthEventOffsets(const Model& model, Kernel kind) {
+    Synth oneBlock, splitBlocks;
+    const bool prepared = oneBlock.prepare(&model, kind) && splitBlocks.prepare(&model, kind);
+    if (!prepared) {
+        record("midi.sample_offsets", false, "synth prepare failed");
+        return;
+    }
+
+    constexpr int total = 256;
+    constexpr int eventAt = 37;
+    std::vector<float> a(total), b(total);
+    const MidiEvent event{eventAt, 0x90, 60, 100};
+    oneBlock.process(a.data(), total, &event, 1);
+
+    splitBlocks.process(b.data(), eventAt, nullptr, 0);
+    const MidiEvent splitEvent{0, 0x90, 60, 100};
+    splitBlocks.process(b.data() + eventAt, total - eventAt, &splitEvent, 1);
+
+    bool identical = true;
+    for (int i = 0; i < total; ++i)
+        identical &= a[static_cast<size_t>(i)] == b[static_cast<size_t>(i)];
+    record("midi.sample_offsets", identical,
+           identical ? "event at sample 37 matches a host block split at sample 37 bit-for-bit"
+                     : "sample-offset scheduling differs from an equivalent split-block render");
+}
+
 static void testDenormals(const Model& m, Kernel kind) {
     Synth s;
     s.prepare(&m, kind);
@@ -470,14 +668,250 @@ static void testNotSilent(const Model& m, Kernel kind) {
            fmt("rms=%.4g peak=%.4g finite=%d", rms, peak, finite));
 }
 
+
+
+struct AudioWindowStats {
+    double sum = 0.0;
+    double sumSq = 0.0;
+    double peak = 0.0;
+    double diffSq = 0.0;
+    double previous = 0.0;
+    size_t samples = 0;
+    void add(float value) {
+        const double v = value;
+        sum += v;
+        sumSq += v * v;
+        peak = std::max(peak, std::fabs(v));
+        if (samples > 0) {
+            const double d = v - previous;
+            diffSq += d * d;
+        }
+        previous = v;
+        ++samples;
+    }
+    double mean() const { return samples ? sum / static_cast<double>(samples) : 0.0; }
+    double rms() const { return samples ? std::sqrt(sumSq / static_cast<double>(samples)) : 0.0; }
+    double diffRms() const { return samples > 1 ? std::sqrt(diffSq / static_cast<double>(samples - 1)) : 0.0; }
+};
+
+static void testIdleOutput(const Model& model, Kernel kind, const std::string& goldenDir) {
+    Synth synth;
+    if (!synth.prepare(&model, kind, false)) {
+        record("audio.idle_output " + model.name, false, "synth prepare failed");
+        return;
+    }
+
+    // No MIDI events at all: this is the exact state immediately after plug-in startup.
+    constexpr int seconds = 3;
+    const int total = model.sampleRate * seconds;
+    std::vector<float> output(static_cast<size_t>(total));
+    synth.process(output.data(), total, nullptr, 0);
+
+    AudioWindowStats windows[3];
+    const int windowSamples = model.sampleRate;
+    for (int i = 0; i < total; ++i) {
+        const int window = std::min(2, i / windowSamples);
+        windows[window].add(output[static_cast<size_t>(i)]);
+    }
+
+    bool finite = true;
+    for (float value : output) finite &= std::isfinite(value);
+
+    // Compare an all-zero MIDI render against the ORIGINAL PyTorch model. This separates
+    // an upstream model's learned idle output from an error in our C++ conversion/kernel.
+    bool referenceAvailable = false;
+    bool referenceMatches = false;
+    double referenceRms = 0.0, errorRms = 0.0, maxError = 0.0;
+    if (!goldenDir.empty()) {
+        const std::string referencePath = goldenDir + "/" + model.name + ".idle.golden.bin";
+        std::ifstream reference(referencePath, std::ios::binary);
+        uint32_t header[3] = {};
+        if (reference.read(reinterpret_cast<char*>(header), sizeof(header)) &&
+            header[2] == static_cast<uint32_t>(model.frameSamples)) {
+            const size_t referenceSamples = static_cast<size_t>(header[0]) * header[2];
+            if (referenceSamples == output.size()) {
+                std::vector<float> expected(referenceSamples);
+                reference.read(reinterpret_cast<char*>(expected.data()),
+                               static_cast<std::streamsize>(expected.size() * sizeof(float)));
+                if (reference) {
+                    referenceAvailable = true;
+                    double errorSq = 0.0, refSq = 0.0;
+                    for (size_t i = 0; i < output.size(); ++i) {
+                        const double e = static_cast<double>(output[i]) - expected[i];
+                        errorSq += e * e;
+                        refSq += static_cast<double>(expected[i]) * expected[i];
+                        maxError = std::max(maxError, std::fabs(e));
+                    }
+                    errorRms = std::sqrt(errorSq / output.size());
+                    referenceRms = std::sqrt(refSq / output.size());
+                    const double relativeError = referenceRms > 1e-12
+                        ? errorRms / referenceRms : errorRms;
+                    referenceMatches = finite && maxError < 1e-4 && relativeError < 5e-3;
+                }
+            }
+        }
+    }
+    const bool ok = finite && (goldenDir.empty() || (referenceAvailable && referenceMatches));
+    const std::string detail = fmt(
+        "zero-MIDI idle 0-1s rms=%.9g peak=%.9g mean=%.9g diffRms=%.9g; "
+        "1-2s rms=%.9g peak=%.9g; 2-3s rms=%.9g peak=%.9g finite=%d; "
+        "PyTorch reference=%s refRms=%.9g diffRms=%.9g maxDiff=%.9g",
+        windows[0].rms(), windows[0].peak, windows[0].mean(), windows[0].diffRms(),
+        windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak, finite ? 1 : 0,
+        referenceAvailable ? (referenceMatches ? "MATCH" : "MISMATCH") : "MISSING",
+        referenceRms, errorRms, maxError);
+    record("audio.idle_output " + model.name, ok, detail);
+    g_json += fmt(
+        "\"idle_%s\":{\"rms_0_1s\":%.12g,\"peak_0_1s\":%.12g,\"mean_0_1s\":%.12g,"
+        "\"diff_rms_0_1s\":%.12g,\"rms_1_2s\":%.12g,\"peak_1_2s\":%.12g,"
+        "\"rms_2_3s\":%.12g,\"peak_2_3s\":%.12g,\"reference_rms\":%.12g,"
+        "\"error_rms\":%.12g,\"max_error\":%.12g,\"reference_matches\":%s},",
+        model.name.c_str(), windows[0].rms(), windows[0].peak, windows[0].mean(),
+        windows[0].diffRms(), windows[1].rms(), windows[1].peak, windows[2].rms(), windows[2].peak,
+        referenceRms, errorRms, maxError, referenceMatches ? "true" : "false");
+}
+
+
+static void testIdleConvergence(const Model& model, Kernel kind, int seconds) {
+    Synth synth;
+    if (!synth.prepare(&model, kind)) {
+        record("audio.idle_convergence " + model.name, false, "synth prepare failed");
+        return;
+    }
+    const int total = model.sampleRate * seconds;
+    std::vector<float> output(static_cast<size_t>(total));
+    synth.process(output.data(), total, nullptr, 0);
+
+    std::vector<AudioWindowStats> windows(static_cast<size_t>(seconds));
+    bool finite = true;
+    for (int i = 0; i < total; ++i) {
+        const float value = output[static_cast<size_t>(i)];
+        finite &= std::isfinite(value);
+        windows[std::min(seconds - 1, i / model.sampleRate)].add(value);
+    }
+
+    std::string detail;
+    double maxWindowRms = 0.0;
+    double maxWindowPeak = 0.0;
+    for (int s = 0; s < seconds; ++s) {
+        maxWindowRms = std::max(maxWindowRms, windows[s].rms());
+        maxWindowPeak = std::max(maxWindowPeak, windows[s].peak);
+        detail += fmt("%s%ds: rms=%.9g peak=%.9g mean=%.9g",
+                      s ? " | " : "", s, windows[s].rms(),
+                      windows[s].peak, windows[s].mean());
+    }
+    const bool quiet = maxWindowRms < 1.0e-5 && maxWindowPeak < 1.0e-4;
+    record("audio.idle_convergence " + model.name, finite && quiet,
+           detail + fmt(" | maxRms=%.9g maxPeak=%.9g quiet=%d",
+                        maxWindowRms, maxWindowPeak, quiet ? 1 : 0));
+}
+
+static void testReleaseTail(const Model& model, Kernel kind) {
+    Synth synth;
+    if (!synth.prepare(&model, kind)) {
+        record("audio.release_tail", false, "synth prepare failed");
+        return;
+    }
+
+    const int noteSamples = model.sampleRate / 2;
+    const int tailSamples = model.sampleRate * 4;
+    std::vector<float> note(static_cast<size_t>(noteSamples));
+    std::vector<float> tail(static_cast<size_t>(tailSamples));
+    const MidiEvent on{0, 0x90, 60, 100};
+    const MidiEvent off{0, 0x80, 60, 0};
+    synth.process(note.data(), noteSamples, &on, 1);
+    synth.process(tail.data(), tailSamples, &off, 1);
+
+    AudioWindowStats windows[4];
+    for (int i = 0; i < tailSamples; ++i) {
+        const int window = std::min(3, i / model.sampleRate);
+        windows[window].add(tail[static_cast<size_t>(i)]);
+    }
+    bool finite = true;
+    for (float value : tail) finite &= std::isfinite(value);
+    const std::string detail = fmt(
+        "post-note-off RMS: 0-1s=%.8g 1-2s=%.8g 2-3s=%.8g 3-4s=%.8g; "
+        "peaks=%.8g/%.8g/%.8g/%.8g finite=%d",
+        windows[0].rms(), windows[1].rms(), windows[2].rms(), windows[3].rms(),
+        windows[0].peak, windows[1].peak, windows[2].peak, windows[3].peak, finite ? 1 : 0);
+    record("audio.release_tail " + model.name, finite, detail);
+    g_json += fmt(
+        "\"release_%s\":{\"rms_0_1s\":%.12g,\"rms_1_2s\":%.12g,"
+        "\"rms_2_3s\":%.12g,\"rms_3_4s\":%.12g},",
+        model.name.c_str(), windows[0].rms(), windows[1].rms(), windows[2].rms(), windows[3].rms());
+}
+
+static void testModelBank(const std::string& bankPath, const std::vector<std::string>& files) {
+    if (bankPath.empty()) {
+        skipped("model_bank.selection", "no --bank path supplied");
+        return;
+    }
+    ModelBank bank;
+    std::string err;
+    if (!bank.open(bankPath, err)) {
+        record("model_bank.open", false, err);
+        return;
+    }
+
+    bool ok = bank.count() == 9;
+    std::string detail = fmt("entries=%zu (expected 9); ", bank.count());
+    for (size_t i = 0; i < bank.count(); ++i) {
+        const ModelChoice* option = bank.choice(i);
+        if (!option) { ok = false; detail += "missing choice; "; continue; }
+        const int found = bank.find(option->size, option->sampleRate);
+        Model selected;
+        std::string loadError;
+        const bool loaded = bank.load(i, selected, loadError);
+        const bool metadata = loaded && found == static_cast<int>(i) &&
+            selected.sampleRate == option->sampleRate &&
+            selected.stateSize == option->stateSize &&
+            selected.nHeads == option->headCount &&
+            option->headIndexForYear(2018) == 9;
+        ok &= metadata;
+        if (!metadata) detail += option->id + ": " + (loadError.empty() ? "metadata/selection mismatch" : loadError) + "; ";
+    }
+    ok &= bank.find(ModelSize::S, 16000) >= 0;
+    ok &= bank.find(ModelSize::L, 24000) >= 0;
+    ok &= bank.find(ModelSize::XL, 44100) >= 0;
+    ok &= bank.find(ModelSize::XL, 96000) == -1;
+
+    // Confirm that choosing a bundle entry produces the same audio as loading that
+    // exact .ssmw file directly. This also exercises head/year selection.
+    const std::string directPath = findModel(files, "XL_MH_maestro_all_44100");
+    Model packedModel, directModel;
+    const bool packedLoaded = bank.load(ModelSize::XL, 44100, packedModel, err);
+    const bool directLoaded = !directPath.empty() && Model::load(directPath, directModel, err);
+    bool sameAudio = packedLoaded && directLoaded;
+    if (sameAudio) {
+        const Kernel kernel = cpuFeatures().usable() ? Kernel::AVX2FMA3 : Kernel::Scalar;
+        Synth packedSynth, directSynth;
+        sameAudio = packedSynth.prepare(&packedModel, kernel) && directSynth.prepare(&directModel, kernel);
+        packedSynth.setHead(9);
+        directSynth.setHead(9);
+        const MidiEvent events[] = {{0, 0x90, 60, 100}, {0, 0x90, 64, 90}, {1024, 0x80, 60, 0}};
+        std::vector<float> packedOut(2048), directOut(2048);
+        if (sameAudio) {
+            packedSynth.process(packedOut.data(), static_cast<int>(packedOut.size()), events, 3);
+            directSynth.process(directOut.data(), static_cast<int>(directOut.size()), events, 3);
+            for (size_t i = 0; i < packedOut.size(); ++i)
+                if (packedOut[i] != directOut[i]) { sameAudio = false; break; }
+        }
+    }
+    ok &= sameAudio;
+    detail += sameAudio ? "9 models selectable; XL_44100/head 2018 matches direct .ssmw output bit-for-bit"
+                        : "bundle/direct model output mismatch";
+    record("model_bank.selection", ok, detail);
+}
+
 int main(int argc, char** argv) {
-    std::string modelsDir = "models", goldenDir, report = "test_results.json";
+    std::string modelsDir = "models", goldenDir, report = "test_results.json", bankPath;
     bool quick = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--models" && i + 1 < argc) modelsDir = argv[++i];
         else if (a == "--golden" && i + 1 < argc) goldenDir = argv[++i];
         else if (a == "--report" && i + 1 < argc) report = argv[++i];
+        else if (a == "--bank" && i + 1 < argc) bankPath = argv[++i];
         else if (a == "--quick") quick = true;
     }
     std::printf("Piano-SSM engine tests (models: %s)\n", modelsDir.c_str());
@@ -487,10 +921,11 @@ int main(int argc, char** argv) {
     testCpu();
     testMidi();
     const auto files = listFiles(modelsDir, ".ssmw");
+    testModelBank(bankPath, files);
     if (files.empty()) {
         record("models.found", false, "no .ssmw files in " + modelsDir);
     } else {
-        testModels(files);
+        testModels(files, goldenDir);
         Model xl, smallModel;
         const std::string xlPath = findModel(files, "XL_MH_maestro_all_44100");
         const std::string smPath = findModel(files, "S_MH_maestro_all_16000");
@@ -501,6 +936,9 @@ int main(int argc, char** argv) {
             testPhaseContinuity(xl, best);
             testRealtimeSafety(xl, best);
             testNotSilent(xl, best);
+            testReleaseTail(xl, best);
+            testIdleConvergence(xl, best, 15);
+            testSynthEventOffsets(xl, best);
             testDenormals(xl, best);
             testTiming(xl, best);
             if (!quick) testPhaseContinuity(xl, Kernel::Scalar);

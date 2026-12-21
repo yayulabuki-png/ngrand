@@ -28,8 +28,10 @@ void ssmLayerScalar(const LayerArgs& a) {
         for (int p = 0; p < P; ++p) {
             double bur, bui;
             if (!a.U) {
-                bur = a.buRe0[p];
-                bui = a.buIm0[p];
+                const size_t inputIndex = size_t(t) * static_cast<size_t>(a.bu0Stride) +
+                                          static_cast<size_t>(p);
+                bur = a.buRe0[inputIndex];
+                bui = a.buIm0[inputIndex];
             } else {
                 const int tile = p >> 3, lane = p & 7;
                 bur = w.bBiasRe[p];

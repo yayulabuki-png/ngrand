@@ -52,8 +52,17 @@ echo.
 
 if not exist build mkdir build
 
-echo [1/2] Configuring (Visual Studio 17 2022, x64)...
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+REM ---- package model bank when the converted models are available ----
+if exist "build\models\*.ssmw" (
+    python tools\pack_model_bank.py --models build\models --out build\PianoSSM_Bank.pssmb --manifest build\model_bank_manifest.json
+    if errorlevel 1 (
+        echo [ERROR] Model-bank packaging failed.
+        exit /b 1
+    )
+)
+
+echo [1/2] Configuring (Visual Studio 17 2022, x64, JUCE hosts)...
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DPSSM_BUILD_JUCE_HOSTS=ON
 if errorlevel 1 (
     echo [ERROR] CMake configure failed.
     exit /b 1
@@ -74,12 +83,18 @@ echo ============================================================
 if exist "build\%CONFIG%\pssm_tests.exe" (
     echo   Test executable : build\%CONFIG%\pssm_tests.exe
 )
+if exist "build\PianoSSMPlugin_artefacts\%CONFIG%\Standalone\Piano-SSM.exe" (
+    echo   Standalone      : build\PianoSSMPlugin_artefacts\%CONFIG%\Standalone\Piano-SSM.exe
+)
+if exist "build\PianoSSMPlugin_artefacts\%CONFIG%\VST3\Piano-SSM.vst3" (
+    echo   VST3            : build\PianoSSMPlugin_artefacts\%CONFIG%\VST3\Piano-SSM.vst3
+)
 if exist "build\%CONFIG%\pssm_core.lib" (
     echo   Static library  : build\%CONFIG%\pssm_core.lib
 )
 echo.
 echo  Next steps:
-echo    - Convert models (if not done): see INSTALL_WINDOWS.md
-echo    - Run tests: RUN.bat
+echo    - If no model bank was staged, see INSTALL_WINDOWS.md to obtain weights.
+echo    - Run engine tests: RUN.bat
 echo.
 exit /b 0

@@ -20,6 +20,12 @@ if not exist "%MODELS%\*.ssmw" (
     exit /b %ERRORLEVEL%
 )
 
-echo Running: %EXE% --models %MODELS%
-"%EXE%" --models %MODELS%
+set "BANK=build\PianoSSM_Bank.pssmb"
+if exist "%BANK%" (
+    echo Running: %EXE% --models %MODELS% --bank %BANK%
+    "%EXE%" --models "%MODELS%" --bank "%BANK%"
+) else (
+    echo Running: %EXE% --models %MODELS%
+    "%EXE%" --models "%MODELS%"
+)
 exit /b %ERRORLEVEL%
