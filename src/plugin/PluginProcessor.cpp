@@ -623,7 +623,8 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     RealtimeMeter meter(realtimeLoadPercent_, realtimeLateCount_, hostSampleRate_,
                         totalSamples, channels, diagnosticRecords,
                         diagnosticGuard.enabled ? &diagnosticCallbackRecordCount_ : nullptr,
-                        diagnosticRecords_.size(), diagnosticSynthNs, diagnosticResamplerNs,
+                        diagnosticGuard.enabled ? diagnosticRecords_.size() : 0u,
+                        diagnosticSynthNs, diagnosticResamplerNs,
                         midiEventCount_, midiCountAtStart);
 
     if (channels == 0 || totalSamples == 0) {
