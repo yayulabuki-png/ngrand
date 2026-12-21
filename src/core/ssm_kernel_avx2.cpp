@@ -146,7 +146,7 @@ void ssmComplexUpdateScanAVX2FMA3(const LayerArgs& a) {
     } else {
         buR = a.buRe0;
         buI = a.buIm0;
-        buStride = 0;
+        buStride = static_cast<size_t>(a.bu0Stride);
     }
 
     // ---- 2. state update + scan over the block, state kept in registers, trajectory written back ----

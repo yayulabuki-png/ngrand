@@ -33,6 +33,8 @@ bool SsmNet::init(const Model* model, Kernel kernel) {
     S_ = makeAligned<float>(size_t(kMaxChunk) * static_cast<size_t>(maxOutPad));
     bu0Re_ = makeAligned<float>(P);
     bu0Im_ = makeAligned<float>(P);
+    bu0SequenceRe_ = makeAligned<float>(size_t(kMaxChunk) * P);
+    bu0SequenceIm_ = makeAligned<float>(size_t(kMaxChunk) * P);
     u_ = makeAligned<float>(96);
     return true;
 }
@@ -166,11 +168,38 @@ void SsmNet::beginFrame(const float* u88) {
         frameInputScalar(model_->layers[0], u_.get(), bu0Re_.get(), bu0Im_.get());
 }
 
+void SsmNet::appendFrameSamples(int destinationOffset, int numSamples) {
+    if (!model_ || destinationOffset < 0 || numSamples <= 0 ||
+        destinationOffset + numSamples > kMaxChunk)
+        return;
+
+    const size_t P = static_cast<size_t>(model_->stateSize);
+    for (int i = 0; i < numSamples; ++i) {
+        const size_t row = static_cast<size_t>(destinationOffset + i) * P;
+        std::memcpy(bu0SequenceRe_.get() + row, bu0Re_.get(), P * sizeof(float));
+        std::memcpy(bu0SequenceIm_.get() + row, bu0Im_.get(), P * sizeof(float));
+    }
+}
+
 void SsmNet::run(int n, int head, float* out) {
+    runInternal(n, head, out, false);
+}
+
+void SsmNet::runBuffered(int n, int head, float* out) {
+    // Synth submits at most kMaxChunk samples per batch.
+    if (n <= 0 || n > kMaxChunk)
+        return;
+    runInternal(n, head, out, true);
+}
+
+void SsmNet::runInternal(int n, int head, float* out, bool useFrameInputSequence) {
+    if (!model_ || !out || n <= 0 || head < 0 || head >= model_->nHeads)
+        return;
     const Model& m = *model_;
-    // Scratch arrays are sized for kMaxChunk rows. A complete Piano-SSM frame is
-    // much longer (1,000..1,764 samples), so process it in bounded pieces while
-    // preserving each layer's recurrent state across pieces.
+    const size_t P = static_cast<size_t>(m.stateSize);
+
+    // Scratch arrays are bounded to kMaxChunk rows. The buffered path lets one kernel
+    // invocation cross MIDI-frame boundaries while retaining each frame's exact input.
     for (int offset = 0; offset < n;) {
         int chunk = n - offset;
         if (chunk > kMaxChunk) chunk = kMaxChunk;
@@ -183,8 +212,16 @@ void SsmNet::run(int n, int head, float* out) {
             a.xreD = xreD_[l].get();
             a.ximD = ximD_[l].get();
             a.U = l == 0 ? nullptr : H_[l - 1].get();
-            a.buRe0 = bu0Re_.get();
-            a.buIm0 = bu0Im_.get();
+            if (useFrameInputSequence) {
+                const size_t rowOffset = static_cast<size_t>(offset) * P;
+                a.buRe0 = bu0SequenceRe_.get() + rowOffset;
+                a.buIm0 = bu0SequenceIm_.get() + rowOffset;
+                a.bu0Stride = static_cast<int>(P);
+            } else {
+                a.buRe0 = bu0Re_.get();
+                a.buIm0 = bu0Im_.get();
+                a.bu0Stride = 0;
+            }
             a.scrBuRe = scrBuRe_.get();
             a.scrBuIm = scrBuIm_.get();
             a.Xre = Xre_.get();
@@ -204,7 +241,9 @@ void SsmNet::run(int n, int head, float* out) {
         const float* h = H_[m.nLayers - 1].get();
         for (int t = 0; t < chunk; ++t) {
             const float* row = h + size_t(t) * last.dOutPad;
-            out[offset + t] = kernel_ == Kernel::AVX2FMA3 ? headDotAVX2FMA3(row, w, b) : headDotScalar(row, w, b);
+            out[offset + t] = kernel_ == Kernel::AVX2FMA3
+                ? headDotAVX2FMA3(row, w, b)
+                : headDotScalar(row, w, b);
         }
         offset += chunk;
     }

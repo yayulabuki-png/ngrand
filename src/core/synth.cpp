@@ -59,6 +59,24 @@ void Synth::process(float* out, int numSamples, const MidiEvent* events, int num
     const int frame = model_->frameSamples;
     const float mean = model_->audioMean, stdv = model_->audioStd;
     int pos = 0, ei = 0;
+    int pendingSamples = 0;
+    int pendingStart = 0;
+
+    // Flush a bounded batch only after collecting samples across one or more MIDI
+    // control frames. Each sample retains the exact B*u+b projection from its frame.
+    auto flushPending = [&]() {
+        if (pendingSamples <= 0)
+            return;
+        net_.runBuffered(pendingSamples, head_, raw_);
+        if (initialiseSilentSteadyState_) {
+            for (int i = 0; i < pendingSamples; ++i)
+                out[pendingStart + i] = (raw_[i] - idleRawBaseline_) * stdv;
+        } else {
+            for (int i = 0; i < pendingSamples; ++i)
+                out[pendingStart + i] = raw_[i] * stdv + mean;
+        }
+        pendingSamples = 0;
+    };
 
     while (pos < numSamples) {
         // Apply events at their exact sample offsets. The model input is latched only at
@@ -77,7 +95,8 @@ void Synth::process(float* out, int numSamples, const MidiEvent* events, int num
 
         int chunk = frame - framePos_;
         if (chunk > numSamples - pos) chunk = numSamples - pos;
-        if (chunk > kMaxChunk) chunk = kMaxChunk;
+        const int batchRemaining = kMaxChunk - pendingSamples;
+        if (chunk > batchRemaining) chunk = batchRemaining;
 
         // Stop exactly at the next MIDI event so the event is applied before its sample.
         if (ei < numEvents) {
@@ -85,19 +104,25 @@ void Synth::process(float* out, int numSamples, const MidiEvent* events, int num
             if (untilEvent > 0 && untilEvent < chunk) chunk = untilEvent;
         }
 
-        if (chunk <= 0) continue;
-        net_.run(chunk, head_, raw_);
-        if (initialiseSilentSteadyState_) {
-            for (int i = 0; i < chunk; ++i)
-                out[pos + i] = (raw_[i] - idleRawBaseline_) * stdv;
-        } else {
-            for (int i = 0; i < chunk; ++i)
-                out[pos + i] = raw_[i] * stdv + mean;
+        if (chunk <= 0) {
+            if (pendingSamples == kMaxChunk)
+                flushPending();
+            continue;
         }
+
+        if (pendingSamples == 0)
+            pendingStart = pos;
+        net_.appendFrameSamples(pendingSamples, chunk);
+        pendingSamples += chunk;
+
         framePos_ += chunk;
         if (framePos_ == frame) framePos_ = 0;
         pos += chunk;
+
+        if (pendingSamples == kMaxChunk)
+            flushPending();
     }
+    flushPending();
 
     // Events exactly at numSamples belong to the next block; recording their state here
     // makes them available at the next sample-zero control boundary.

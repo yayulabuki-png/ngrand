@@ -23,8 +23,15 @@ public:
     // and precompute the frame-constant projection of layer 0.
     void beginFrame(const float* u88);
 
-    // Produce n (1..frameSamples) raw model output samples (before de-normalisation) for head `head`.
+    // Append the current frame's B*u+b projection for a contiguous sample run.
+    // Adjacent MIDI frames can then share one bounded kernel invocation.
+    void appendFrameSamples(int destinationOffset, int numSamples);
+
+    // Produce n raw model output samples (before de-normalisation) for head `head`.
     void run(int n, int head, float* out);
+    // Same network operation as run(), with sample-aligned layer-0 input projections
+    // previously written by appendFrameSamples(). n must not exceed kMaxChunk.
+    void runBuffered(int n, int head, float* out);
 
     Kernel kernel() const { return kernel_; }
     const Model* model() const { return model_; }
@@ -32,6 +39,8 @@ public:
     const float* layerOut(int l) const { return H_[l].get(); }
 
 private:
+    void runInternal(int n, int head, float* out, bool useFrameInputSequence);
+
     const Model* model_ = nullptr;
     Kernel kernel_ = Kernel::Scalar;
     AlignedArray<float> xre_[kMaxLayers], xim_[kMaxLayers];
@@ -39,6 +48,7 @@ private:
     AlignedArray<float> scrBuRe_, scrBuIm_, Xre_, Xim_, S_;
     AlignedArray<float> H_[kMaxLayers];
     AlignedArray<float> bu0Re_, bu0Im_, u_;
+    AlignedArray<float> bu0SequenceRe_, bu0SequenceIm_; // [kMaxChunk][stateSize]
     alignas(32) float idleFeatures_[24] = {};
 };
 
