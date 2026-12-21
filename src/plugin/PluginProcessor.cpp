@@ -316,7 +316,7 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     diagnosticStateResetDone_.store(false, std::memory_order_relaxed);
     diagnosticResetPending_.store(true, std::memory_order_release);
 
-    if (juce::JUCEApplicationBase::isStandaloneApp()) {
+    if (juce::StandalonePluginHolder::getInstance() != nullptr) {
         juce::String loopbackStartError;
         loopbackCapture_.start(static_cast<int>(durationSeconds), loopbackStartError);
     }
@@ -502,7 +502,7 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     juce::String audioDeviceSetupXml;
     double audioDeviceSampleRate = 0.0;
     int audioDeviceBufferSize = 0;
-    if (juce::JUCEApplicationBase::isStandaloneApp()) {
+    if (juce::StandalonePluginHolder::getInstance() != nullptr) {
         if (auto* holder = juce::StandalonePluginHolder::getInstance()) {
             audioDeviceType = holder->deviceManager.getCurrentAudioDeviceType();
             if (auto* device = holder->deviceManager.getCurrentAudioDevice()) {

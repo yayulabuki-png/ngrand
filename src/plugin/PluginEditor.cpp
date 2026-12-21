@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -230,7 +232,9 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     setResizable(true, true);
     setResizeLimits(900, 650, 1400, 1000);
     setLookAndFeel(&lookAndFeel_);
-    standaloneMode_ = juce::JUCEApplicationBase::isStandaloneApp();
+    // Query JUCE's live standalone holder: shared plug-in code may not have the
+    // standalone application entry-point symbol available to isStandaloneApp().
+    standaloneMode_ = juce::StandalonePluginHolder::getInstance() != nullptr;
     diagnosticRootDirectory_ = getDiagnosticRootDirectory();
 
     styleLabel(titleLabel_, "PIANO-SSM", 25.0f, kText, true);
