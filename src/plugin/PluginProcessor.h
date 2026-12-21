@@ -11,6 +11,16 @@
 
 class PianoSSMProcessor final : public juce::AudioProcessor {
 public:
+    enum class DiagnosticStatus : int { idle = 0, running, completed, cancelled, failed };
+    struct DiagnosticCallbackRecord {
+        uint64_t elapsedNs = 0;
+        uint64_t synthNs = 0;
+        uint64_t resamplerNs = 0;
+        uint64_t midiEvents = 0;
+        uint32_t blockSamples = 0;
+        uint32_t channels = 0;
+    };
+
     PianoSSMProcessor();
     ~PianoSSMProcessor() override = default;
 
@@ -67,6 +77,18 @@ public:
     uint64_t getRealtimeLateCount() const noexcept { return realtimeLateCount_.load(std::memory_order_relaxed); }
     uint64_t getResamplerResetCount() const noexcept { return resamplerResetCount_.load(std::memory_order_relaxed); }
     int getHostSampleRate() const noexcept { return hostSampleRateDisplay_.load(std::memory_order_relaxed); }
+
+    // Standalone-only automated capture. All allocation and file I/O happen off the audio thread.
+    bool startDiagnosticTest(juce::String& error);
+    void cancelDiagnosticTest() noexcept;
+    DiagnosticStatus getDiagnosticStatus() const noexcept {
+        return diagnosticStatus_.load(std::memory_order_acquire);
+    }
+    int getDiagnosticProgressPercent() const noexcept;
+    size_t getDiagnosticCapturedFrames() const noexcept {
+        return diagnosticCapturedFrames_.load(std::memory_order_acquire);
+    }
+    bool saveDiagnosticPackage(const juce::File& runDirectory, juce::String& error);
 
 private:
     struct RuntimeSlot {
@@ -125,6 +147,19 @@ private:
     std::atomic<float> realtimeLoadPercent_{0.0f};
     std::atomic<uint64_t> realtimeLateCount_{0};
     std::atomic<uint64_t> resamplerResetCount_{0};
+
+    static constexpr size_t kDiagnosticMaxCallbacks = 65536;
+    std::vector<float> diagnosticAudio_; // interleaved stereo float32; allocated before capture
+    std::vector<DiagnosticCallbackRecord> diagnosticRecords_;
+    std::atomic<bool> diagnosticCaptureActive_{false};
+    std::atomic<unsigned> diagnosticAudioUsers_{0};
+    std::atomic<DiagnosticStatus> diagnosticStatus_{DiagnosticStatus::idle};
+    std::atomic<size_t> diagnosticCapturedFrames_{0};
+    std::atomic<size_t> diagnosticTargetFrames_{0};
+    std::atomic<size_t> diagnosticCallbackRecordCount_{0};
+    std::atomic<int> diagnosticSampleRate_{44100};
+    uint64_t diagnosticHostFramePosition_ = 0; // audio thread only while capture is active
+    size_t diagnosticCueIndex_ = 0;            // audio thread only while capture is active
 
     // Audio-thread-only state. Gain follows the UI target with a 10 ms exponential ramp.
     float currentGain_ = 1.0f;

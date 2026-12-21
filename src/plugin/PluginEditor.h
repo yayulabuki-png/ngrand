@@ -64,6 +64,11 @@ private:
     void timerCallback() override;
     void refreshTelemetry();
 
+    void showDiagnosticsMenu();
+    void startDiagnosticTest();
+    void refreshDiagnosticStatus();
+    juce::File getDiagnosticRootDirectory() const;
+
     PianoSSMProcessor& processor_;
     PianoSSMLookAndFeel lookAndFeel_;
 
@@ -87,10 +92,16 @@ private:
     juce::TextButton browseButton_{"BROWSE"};
     juce::TextButton applyButton_{"APPLY MODEL"};
     juce::TextButton midiResetButton_{"RELEASE ALL"};
+    juce::TextButton diagnosticsButton_{"DIAGNOSTICS"};
 
     PianoSSMStatusPanel statusPanel_;
     PianoSSMKeyboard keyboard_;
     std::unique_ptr<juce::FileChooser> chooser_;
+
+    juce::File diagnosticRootDirectory_;
+    juce::File lastDiagnosticRunDirectory_;
+    bool diagnosticExportHandled_ = false;
+    bool standaloneMode_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PianoSSMEditor)
 };

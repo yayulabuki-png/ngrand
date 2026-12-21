@@ -1,6 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
 project(PianoSSM VERSION 0.2.0 LANGUAGES C CXX)
 
+execute_process(
+  COMMAND git rev-parse --short HEAD
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  OUTPUT_VARIABLE PSSM_GIT_COMMIT
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET)
+if(NOT PSSM_GIT_COMMIT)
+  set(PSSM_GIT_COMMIT "unknown")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -80,7 +90,9 @@ if(PSSM_BUILD_JUCE_HOSTS)
   target_compile_definitions(PianoSSMPlugin PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    PSSM_BUILD_VERSION=\"${PROJECT_VERSION}\"
+    PSSM_BUILD_COMMIT=\"${PSSM_GIT_COMMIT}\")
 
   # Run the actual processor without an audio device to isolate the 44.1 -> 48 kHz
   # host-rate path. This target links the same processor/editor sources as the plug-in.
@@ -99,7 +111,9 @@ if(PSSM_BUILD_JUCE_HOSTS)
       JucePlugin_Name="Piano-SSM"
       JUCE_WEB_BROWSER=0
       JUCE_USE_CURL=0
-      JUCE_VST3_CAN_REPLACE_VST2=0)
+      JUCE_VST3_CAN_REPLACE_VST2=0
+      PSSM_BUILD_VERSION=\"${PROJECT_VERSION}\"
+      PSSM_BUILD_COMMIT=\"${PSSM_GIT_COMMIT}\")
   endif()
 
   # Load the actual VST3 bundle as a host and process MIDI through its exported factory.

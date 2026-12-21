@@ -387,6 +387,62 @@ bool runMidiChannelFilterTest(const juce::File& bankFile, std::ofstream& report)
     return ok;
 }
 
+bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
+                                        const juce::File& outputDir,
+                                        std::ofstream& report) {
+    PianoSSMProcessor processor;
+    juce::String error;
+    bool ok = processor.loadModelBank(bankFile, error) &&
+              processor.selectModel(pssm::ModelSize::L, 44100, 2018, error);
+    if (!ok) {
+        std::fprintf(stderr, "Diagnostic capture setup failed: %s\n", error.toRawUTF8());
+        return false;
+    }
+
+    constexpr int blockSize = 2560;
+    processor.prepareToPlay(44100.0, blockSize);
+    if (!processor.startDiagnosticTest(error)) {
+        std::fprintf(stderr, "Diagnostic capture did not start: %s\n", error.toRawUTF8());
+        return false;
+    }
+
+    juce::AudioBuffer<float> audio(2, blockSize);
+    juce::MidiBuffer midi;
+    int callbacks = 0;
+    while (processor.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running &&
+           callbacks < 220) {
+        midi.clear();
+        processor.processBlock(audio, midi);
+        ++callbacks;
+    }
+
+    const bool captureCompleted =
+        processor.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::completed &&
+        processor.getDiagnosticProgressPercent() == 100;
+    const auto packageDir = outputDir.getChildFile("standalone_diagnostic_capture_test");
+    const bool saved = captureCompleted && processor.saveDiagnosticPackage(packageDir, error);
+    const auto wav = packageDir.getChildFile("audio_capture_float32_stereo.wav");
+    const auto json = packageDir.getChildFile("diagnostic_report.json");
+    const auto csv = packageDir.getChildFile("callback_metrics.csv");
+    const auto readme = packageDir.getChildFile("README_KO_EN.txt");
+    const bool filesExist = saved && wav.existsAsFile() && wav.getSize() > 44 &&
+                            json.existsAsFile() && csv.existsAsFile() && readme.existsAsFile();
+    ok = captureCompleted && filesExist && callbacks < 220;
+    std::printf("[%s] Standalone diagnostic capture: %d callbacks, %.2f s, WAV=%s, metrics=%s\n",
+                ok ? "PASS" : "FAIL", callbacks,
+                static_cast<double>(processor.getDiagnosticCapturedFrames()) / 44100.0,
+                filesExist ? "saved" : "missing", csv.existsAsFile() ? "saved" : "missing");
+    report << "{\"test\":\"standalone_diagnostic_capture\","
+           << "\"completed\":" << (captureCompleted ? "true" : "false")
+           << ",\"callbacks\":" << callbacks
+           << ",\"captured_frames\":" << static_cast<int64_t>(processor.getDiagnosticCapturedFrames())
+           << ",\"wav_saved\":" << (wav.existsAsFile() ? "true" : "false")
+           << ",\"json_saved\":" << (json.existsAsFile() ? "true" : "false")
+           << ",\"csv_saved\":" << (csv.existsAsFile() ? "true" : "false")
+           << ",\"passed\":" << (ok ? "true" : "false") << "}\n";
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -425,6 +481,7 @@ int main(int argc, char** argv) {
     }
     ok &= runToneQualityTest(report);
     ok &= runMidiChannelFilterTest(bankFile, report);
+    ok &= runStandaloneDiagnosticCaptureTest(bankFile, outputDir, report);
 
     report.close();
     std::printf("%s: host 44.1 kHz -> 48 kHz processor integration\n", ok ? "PASS" : "FAIL");

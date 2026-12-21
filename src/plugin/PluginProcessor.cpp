@@ -7,6 +7,10 @@
 #include <chrono>
 #include <cmath>
 #include <string>
+#include <thread>
+#include <limits>
+#include <iterator>
+#include <new>
 #include <utility>
 
 #if JUCE_WINDOWS
@@ -17,6 +21,13 @@
 #endif
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
+
+#ifndef PSSM_BUILD_VERSION
+ #define PSSM_BUILD_VERSION "unknown"
+#endif
+#ifndef PSSM_BUILD_COMMIT
+ #define PSSM_BUILD_COMMIT "unknown"
+#endif
 
 namespace {
 constexpr int kMaxSourceRatio = 8;
@@ -106,30 +117,140 @@ juce::File getCurrentPluginModuleFile() noexcept {
     return juce::File::getSpecialLocation(juce::File::currentApplicationFile);
 }
 
+struct DiagnosticAudioGuard {
+    DiagnosticAudioGuard(std::atomic<bool>& activeFlag, std::atomic<unsigned>& userCount) noexcept
+        : active(activeFlag), users(userCount) {
+        if (active.load(std::memory_order_acquire)) {
+            users.fetch_add(1, std::memory_order_acquire);
+            enabled = active.load(std::memory_order_acquire);
+            if (!enabled)
+                users.fetch_sub(1, std::memory_order_release);
+        }
+    }
+    ~DiagnosticAudioGuard() {
+        if (enabled)
+            users.fetch_sub(1, std::memory_order_release);
+    }
+    std::atomic<bool>& active;
+    std::atomic<unsigned>& users;
+    bool enabled = false;
+};
+
+struct DiagnosticCue {
+    uint32_t timeMs;
+    uint8_t status;
+    uint8_t note;
+    uint8_t velocity;
+};
+
+void writeLittleEndian16(juce::FileOutputStream& stream, uint16_t value) {
+    const uint8_t bytes[2] = {static_cast<uint8_t>(value & 0xffu),
+                              static_cast<uint8_t>((value >> 8) & 0xffu)};
+    stream.write(bytes, 2);
+}
+
+void writeLittleEndian32(juce::FileOutputStream& stream, uint32_t value) {
+    const uint8_t bytes[4] = {static_cast<uint8_t>(value & 0xffu),
+                              static_cast<uint8_t>((value >> 8) & 0xffu),
+                              static_cast<uint8_t>((value >> 16) & 0xffu),
+                              static_cast<uint8_t>((value >> 24) & 0xffu)};
+    stream.write(bytes, 4);
+}
+
+bool writeFloatStereoWav(const juce::File& file, const float* samples,
+                         size_t frames, int sampleRate) {
+    if (samples == nullptr || frames == 0 || sampleRate <= 0)
+        return false;
+    const uint64_t dataBytes64 = static_cast<uint64_t>(frames) * 2u * sizeof(float);
+    if (dataBytes64 > std::numeric_limits<uint32_t>::max() - 36u ||
+        dataBytes64 > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+        return false;
+
+    juce::FileOutputStream stream(file);
+    if (!stream.openedOk())
+        return false;
+    stream.write("RIFF", 4);
+    writeLittleEndian32(stream, 36u + static_cast<uint32_t>(dataBytes64));
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    writeLittleEndian32(stream, 16u);
+    writeLittleEndian16(stream, 3u); // IEEE float
+    writeLittleEndian16(stream, 2u); // stereo
+    writeLittleEndian32(stream, static_cast<uint32_t>(sampleRate));
+    writeLittleEndian32(stream, static_cast<uint32_t>(sampleRate) * 2u * sizeof(float));
+    writeLittleEndian16(stream, static_cast<uint16_t>(2u * sizeof(float)));
+    writeLittleEndian16(stream, 32u);
+    stream.write("data", 4);
+    writeLittleEndian32(stream, static_cast<uint32_t>(dataBytes64));
+    stream.write(samples, static_cast<int>(dataBytes64));
+    stream.flush();
+    return stream.getStatus().wasOk();
+}
+
+double samplesToDb(double value) {
+    return value > 1.0e-15 ? 20.0 * std::log10(value) : -300.0;
+}
+
 struct RealtimeMeter {
     RealtimeMeter(std::atomic<float>& loadValue,
                   std::atomic<uint64_t>& lateCount,
                   double rate,
-                  int blockSamples) noexcept
+                  int blockSamples,
+                  int channelCount,
+                  PianoSSMProcessor::DiagnosticCallbackRecord* diagnosticRecords,
+                  std::atomic<size_t>* diagnosticRecordCount,
+                  size_t diagnosticRecordCapacity,
+                  uint64_t& synthDurationNs,
+                  uint64_t& resamplerDurationNs,
+                  const std::atomic<uint64_t>& midiCounter,
+                  uint64_t midiCountAtStart) noexcept
         : load(loadValue), late(lateCount), sampleRate(rate), samples(blockSamples),
-          start(std::chrono::steady_clock::now()) {}
+          channels(channelCount), records(diagnosticRecords), recordCount(diagnosticRecordCount),
+          recordCapacity(diagnosticRecordCapacity), synthNs(synthDurationNs),
+          resamplerNs(resamplerDurationNs), midiEvents(midiCounter),
+          midiEventsAtStart(midiCountAtStart), start(std::chrono::steady_clock::now()) {}
 
     ~RealtimeMeter() noexcept {
         if (samples <= 0 || sampleRate <= 0.0) {
             load.store(0.0f, std::memory_order_relaxed);
             return;
         }
-        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const auto elapsedNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count());
+        const double elapsed = static_cast<double>(elapsedNs) * 1.0e-9;
         const double budget = static_cast<double>(samples) / sampleRate;
         load.store(static_cast<float>(100.0 * elapsed / budget), std::memory_order_relaxed);
-        // This measures callback time exceeding one block period, not a hardware/driver xrun counter.
-        if (elapsed > budget) late.fetch_add(1, std::memory_order_relaxed);
+        // LATE is an elapsed callback-time over-budget counter, not an audio-driver XRUN counter.
+        if (elapsed > budget)
+            late.fetch_add(1, std::memory_order_relaxed);
+
+        if (records != nullptr && recordCount != nullptr) {
+            const size_t index = recordCount->fetch_add(1, std::memory_order_relaxed);
+            if (index < recordCapacity) {
+                auto& record = records[index];
+                record.elapsedNs = elapsedNs;
+                record.synthNs = synthNs;
+                record.resamplerNs = resamplerNs;
+                record.midiEvents = midiEvents.load(std::memory_order_relaxed) - midiEventsAtStart;
+                record.blockSamples = static_cast<uint32_t>(samples);
+                record.channels = static_cast<uint32_t>(channels);
+            }
+        }
     }
 
     std::atomic<float>& load;
     std::atomic<uint64_t>& late;
     double sampleRate;
     int samples;
+    int channels;
+    PianoSSMProcessor::DiagnosticCallbackRecord* records;
+    std::atomic<size_t>* recordCount;
+    size_t recordCapacity;
+    uint64_t& synthNs;
+    uint64_t& resamplerNs;
+    const std::atomic<uint64_t>& midiEvents;
+    uint64_t midiEventsAtStart;
     std::chrono::steady_clock::time_point start;
 };
 }
@@ -142,6 +263,303 @@ PianoSSMProcessor::PianoSSMProcessor()
 
 const juce::String PianoSSMProcessor::getName() const {
     return JucePlugin_Name;
+}
+
+bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
+    if (!isModelReady()) {
+        error = "Load and apply a model before starting diagnostics.";
+        return false;
+    }
+    const int rate = hostSampleRateDisplay_.load(std::memory_order_relaxed);
+    if (rate < 8000 || rate > 192000) {
+        error = "The active audio sample rate is not available.";
+        return false;
+    }
+
+    // Stop any previous capture and wait only on the message thread. The audio callback
+    // never waits, allocates, locks, or performs file I/O.
+    diagnosticCaptureActive_.store(false, std::memory_order_release);
+    while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
+        std::this_thread::yield();
+
+    constexpr size_t durationSeconds = 10;
+    const size_t targetFrames = static_cast<size_t>(rate) * durationSeconds;
+    try {
+        diagnosticAudio_.assign(targetFrames * 2u, 0.0f);
+        diagnosticRecords_.assign(kDiagnosticMaxCallbacks, DiagnosticCallbackRecord{});
+    } catch (const std::bad_alloc&) {
+        diagnosticAudio_.clear();
+        diagnosticRecords_.clear();
+        error = "Not enough memory to allocate the diagnostic capture.";
+        diagnosticStatus_.store(DiagnosticStatus::failed, std::memory_order_release);
+        return false;
+    }
+
+    diagnosticSampleRate_.store(rate, std::memory_order_relaxed);
+    diagnosticTargetFrames_.store(targetFrames, std::memory_order_relaxed);
+    diagnosticCapturedFrames_.store(0, std::memory_order_relaxed);
+    diagnosticCallbackRecordCount_.store(0, std::memory_order_relaxed);
+    diagnosticHostFramePosition_ = 0;
+    diagnosticCueIndex_ = 0;
+
+    // Each run starts with clean, test-scoped counters.
+    realtimeLoadPercent_.store(0.0f, std::memory_order_relaxed);
+    realtimeLateCount_.store(0, std::memory_order_relaxed);
+    resamplerResetCount_.store(0, std::memory_order_relaxed);
+    droppedMidiEvents_.store(0, std::memory_order_relaxed);
+    midiEventCount_.store(0, std::memory_order_relaxed);
+    lastMidiEvent_.store(0, std::memory_order_relaxed);
+    outputPeak_.store(0.0f, std::memory_order_relaxed);
+    requestMidiReset();
+
+    diagnosticStatus_.store(DiagnosticStatus::running, std::memory_order_release);
+    diagnosticCaptureActive_.store(true, std::memory_order_release);
+    error.clear();
+    return true;
+}
+
+void PianoSSMProcessor::cancelDiagnosticTest() noexcept {
+    const auto previous = diagnosticStatus_.load(std::memory_order_acquire);
+    diagnosticCaptureActive_.store(false, std::memory_order_release);
+    while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
+        std::this_thread::yield();
+    if (previous == DiagnosticStatus::running)
+        diagnosticStatus_.store(DiagnosticStatus::cancelled, std::memory_order_release);
+    requestMidiReset();
+}
+
+int PianoSSMProcessor::getDiagnosticProgressPercent() const noexcept {
+    const size_t target = diagnosticTargetFrames_.load(std::memory_order_relaxed);
+    if (target == 0)
+        return 0;
+    const size_t captured = diagnosticCapturedFrames_.load(std::memory_order_relaxed);
+    return juce::jlimit(0, 100, static_cast<int>(100u * juce::jmin(captured, target) / target));
+}
+
+bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, juce::String& error) {
+    if (getDiagnosticStatus() != DiagnosticStatus::completed) {
+        error = "The diagnostic capture has not completed.";
+        return false;
+    }
+
+    diagnosticCaptureActive_.store(false, std::memory_order_release);
+    while (diagnosticAudioUsers_.load(std::memory_order_acquire) != 0)
+        std::this_thread::yield();
+
+    const size_t frames = diagnosticCapturedFrames_.load(std::memory_order_acquire);
+    const int sampleRate = diagnosticSampleRate_.load(std::memory_order_relaxed);
+    if (frames == 0 || sampleRate <= 0 || diagnosticAudio_.size() < frames * 2u) {
+        error = "The diagnostic capture is empty or incomplete.";
+        return false;
+    }
+    if (runDirectory.createDirectory().failed()) {
+        error = "Cannot create diagnostic output folder: " + runDirectory.getFullPathName();
+        return false;
+    }
+
+    const auto wavFile = runDirectory.getChildFile("audio_capture_float32_stereo.wav");
+    if (!writeFloatStereoWav(wavFile, diagnosticAudio_.data(), frames, sampleRate)) {
+        error = "Failed to write the diagnostic WAV file.";
+        return false;
+    }
+
+    const size_t recordCount = juce::jmin(diagnosticCallbackRecordCount_.load(std::memory_order_acquire),
+                                          diagnosticRecords_.size());
+    juce::String csv("callback_index,block_samples,channels,callback_us,budget_us,load_percent,late,synth_us,resampler_us,midi_events\n");
+    std::vector<uint64_t> callbackDurations;
+    callbackDurations.reserve(recordCount);
+    double callbackTotalUs = 0.0;
+    double maxLoadPercent = 0.0;
+    double synthTotalUs = 0.0, synthMaxUs = 0.0;
+    double resamplerTotalUs = 0.0, resamplerMaxUs = 0.0;
+    uint64_t callbackLateCount = 0;
+    uint64_t midiEventsInRecords = 0;
+    int minBlock = std::numeric_limits<int>::max();
+    int maxBlock = 0;
+    int recordedChannels = 2;
+
+    for (size_t i = 0; i < recordCount; ++i) {
+        const auto& record = diagnosticRecords_[i];
+        const double callbackUs = static_cast<double>(record.elapsedNs) / 1000.0;
+        const double synthUs = static_cast<double>(record.synthNs) / 1000.0;
+        const double resamplerUs = static_cast<double>(record.resamplerNs) / 1000.0;
+        const double budgetUs = record.blockSamples > 0
+            ? 1.0e6 * static_cast<double>(record.blockSamples) / sampleRate : 0.0;
+        const double load = budgetUs > 0.0 ? 100.0 * callbackUs / budgetUs : 0.0;
+        const bool late = budgetUs > 0.0 && callbackUs > budgetUs;
+        if (late) ++callbackLateCount;
+        callbackTotalUs += callbackUs;
+        maxLoadPercent = juce::jmax(maxLoadPercent, load);
+        synthTotalUs += synthUs;
+        synthMaxUs = juce::jmax(synthMaxUs, synthUs);
+        resamplerTotalUs += resamplerUs;
+        resamplerMaxUs = juce::jmax(resamplerMaxUs, resamplerUs);
+        midiEventsInRecords += record.midiEvents;
+        if (record.blockSamples > 0) {
+            minBlock = juce::jmin(minBlock, static_cast<int>(record.blockSamples));
+            maxBlock = juce::jmax(maxBlock, static_cast<int>(record.blockSamples));
+        }
+        recordedChannels = static_cast<int>(record.channels);
+        callbackDurations.push_back(record.elapsedNs);
+        csv += juce::String(static_cast<int64_t>(i)) + "," +
+               juce::String(static_cast<int>(record.blockSamples)) + "," +
+               juce::String(static_cast<int>(record.channels)) + "," +
+               juce::String(callbackUs, 3) + "," + juce::String(budgetUs, 3) + "," +
+               juce::String(load, 2) + "," + (late ? "1" : "0") + "," +
+               juce::String(synthUs, 3) + "," + juce::String(resamplerUs, 3) + "," +
+               juce::String(static_cast<int64_t>(record.midiEvents)) + "\n";
+    }
+    auto csvFile = runDirectory.getChildFile("callback_metrics.csv");
+    if (!csvFile.replaceWithText(csv)) {
+        error = "Failed to write callback_metrics.csv.";
+        return false;
+    }
+
+    std::sort(callbackDurations.begin(), callbackDurations.end());
+    const auto percentileUs = [&callbackDurations](double percentile) {
+        if (callbackDurations.empty()) return 0.0;
+        const size_t index = juce::jmin(callbackDurations.size() - 1,
+            static_cast<size_t>(percentile * static_cast<double>(callbackDurations.size() - 1)));
+        return static_cast<double>(callbackDurations[index]) / 1000.0;
+    };
+    const double meanCallbackUs = recordCount > 0 ? callbackTotalUs / recordCount : 0.0;
+
+    double leftSq = 0.0, rightSq = 0.0, idleLeftSq = 0.0, idleRightSq = 0.0;
+    double leftMean = 0.0, rightMean = 0.0;
+    double idleLeftPeak = 0.0, idleRightPeak = 0.0, totalPeak = 0.0;
+    uint64_t nonFiniteSamples = 0, clippedSamples = 0;
+    const size_t idleFrames = juce::jmin(frames, static_cast<size_t>(sampleRate) * 2u);
+    for (size_t i = 0; i < frames; ++i) {
+        const double left = diagnosticAudio_[i * 2u];
+        const double right = diagnosticAudio_[i * 2u + 1u];
+        if (!std::isfinite(left) || !std::isfinite(right)) {
+            ++nonFiniteSamples;
+            continue;
+        }
+        leftSq += left * left;
+        rightSq += right * right;
+        leftMean += left;
+        rightMean += right;
+        totalPeak = juce::jmax(totalPeak, juce::jmax(std::abs(left), std::abs(right)));
+        if (std::abs(left) >= 1.0 || std::abs(right) >= 1.0)
+            ++clippedSamples;
+        if (i < idleFrames) {
+            idleLeftSq += left * left;
+            idleRightSq += right * right;
+            idleLeftPeak = juce::jmax(idleLeftPeak, std::abs(left));
+            idleRightPeak = juce::jmax(idleRightPeak, std::abs(right));
+        }
+    }
+    const double safeFrameCount = static_cast<double>(juce::jmax<size_t>(1, frames));
+    const double safeIdleCount = static_cast<double>(juce::jmax<size_t>(1, idleFrames));
+    const double leftRms = std::sqrt(leftSq / safeFrameCount);
+    const double rightRms = std::sqrt(rightSq / safeFrameCount);
+    const double idleLeftRms = std::sqrt(idleLeftSq / safeIdleCount);
+    const double idleRightRms = std::sqrt(idleRightSq / safeIdleCount);
+    const double dcLeft = leftMean / safeFrameCount;
+    const double dcRight = rightMean / safeFrameCount;
+
+    const juce::File bankFile(getBankPath());
+    const bool bankExists = bankFile.existsAsFile();
+    auto* report = new juce::DynamicObject();
+    report->setProperty("schema_version", 1);
+    report->setProperty("created_local", juce::Time::getCurrentTime().toISO8601(true));
+    report->setProperty("application", "Piano-SSM Standalone diagnostic capture");
+    report->setProperty("application_version", PSSM_BUILD_VERSION);
+    report->setProperty("build_commit", PSSM_BUILD_COMMIT);
+    report->setProperty("juce_version", juce::SystemStats::getJUCEVersion());
+    report->setProperty("os", juce::SystemStats::getOperatingSystemName());
+    report->setProperty("device_description", juce::SystemStats::getDeviceDescription());
+    report->setProperty("cpu_vendor", juce::SystemStats::getCpuVendor());
+    report->setProperty("logical_cpu_count", juce::SystemStats::getNumCpus());
+    report->setProperty("cpu_speed_mhz", juce::SystemStats::getCpuSpeedInMegaherz());
+    report->setProperty("ram_mb", juce::SystemStats::getMemorySizeInMegabytes());
+    report->setProperty("simd_kernel", pssm::cpuFeatures().usable() ? "AVX2_FMA3" : "SCALAR");
+    report->setProperty("audio_device_name", "Not exposed by the JUCE AudioProcessor callback API.");
+    report->setProperty("audio_device_note",
+        "Please include the Standalone audio device/driver selection when reporting the result if it is not the Windows default.");
+    report->setProperty("host_sample_rate_hz", sampleRate);
+    report->setProperty("recorded_channels", recordedChannels);
+    report->setProperty("recorded_frames", static_cast<int64_t>(frames));
+    report->setProperty("recorded_duration_seconds", static_cast<double>(frames) / sampleRate);
+    report->setProperty("model_size", pssm::modelSizeName(getSelectedSize()));
+    report->setProperty("model_sample_rate_hz", getSelectedSampleRate());
+    report->setProperty("model_year_head", static_cast<int>(getSelectedYear()));
+    report->setProperty("midi_channel_filter", getMidiChannelFilter());
+    report->setProperty("host_latency_samples", getLatencySamples());
+    report->setProperty("master_gain_linear", masterGain_.load(std::memory_order_relaxed));
+    report->setProperty("master_gain_db",
+        juce::Decibels::gainToDecibels(masterGain_.load(std::memory_order_relaxed), -90.0f));
+    report->setProperty("automatic_model_gain_linear", autoGainLinear_.load(std::memory_order_relaxed));
+    report->setProperty("automatic_model_gain_db",
+        juce::Decibels::gainToDecibels(autoGainLinear_.load(std::memory_order_relaxed), -90.0f));
+    report->setProperty("model_bank_file_name", bankExists ? bankFile.getFileName() : juce::String());
+    report->setProperty("model_bank_bytes", bankExists ? static_cast<int64_t>(bankFile.getSize()) : 0);
+    report->setProperty("midi_events", static_cast<int64_t>(midiEventCount_.load(std::memory_order_relaxed)));
+    report->setProperty("midi_events_in_callback_log", static_cast<int64_t>(midiEventsInRecords));
+    report->setProperty("dropped_midi_events", static_cast<int64_t>(droppedMidiEvents_.load(std::memory_order_relaxed)));
+    report->setProperty("resampler_resets", static_cast<int64_t>(resamplerResetCount_.load(std::memory_order_relaxed)));
+    report->setProperty("callback_count", static_cast<int64_t>(recordCount));
+    report->setProperty("callback_records_capacity", static_cast<int64_t>(diagnosticRecords_.size()));
+    report->setProperty("callback_records_truncated", diagnosticCallbackRecordCount_.load(std::memory_order_relaxed) > diagnosticRecords_.size());
+    report->setProperty("callback_mean_us", meanCallbackUs);
+    report->setProperty("callback_p95_us", percentileUs(0.95));
+    report->setProperty("callback_max_us", percentileUs(1.0));
+    report->setProperty("callback_max_load_percent", maxLoadPercent);
+    report->setProperty("callback_over_budget_count", static_cast<int64_t>(callbackLateCount));
+    report->setProperty("late_counter_total", static_cast<int64_t>(realtimeLateCount_.load(std::memory_order_relaxed)));
+    report->setProperty("minimum_block_samples", minBlock == std::numeric_limits<int>::max() ? 0 : minBlock);
+    report->setProperty("maximum_block_samples", maxBlock);
+    report->setProperty("synth_total_us", synthTotalUs);
+    report->setProperty("synth_max_per_callback_us", synthMaxUs);
+    report->setProperty("resampler_total_us", resamplerTotalUs);
+    report->setProperty("resampler_max_per_callback_us", resamplerMaxUs);
+    report->setProperty("audio_peak_dbfs", samplesToDb(totalPeak));
+    report->setProperty("audio_left_rms_dbfs", samplesToDb(leftRms));
+    report->setProperty("audio_right_rms_dbfs", samplesToDb(rightRms));
+    report->setProperty("idle_first_2s_left_rms_dbfs", samplesToDb(idleLeftRms));
+    report->setProperty("idle_first_2s_right_rms_dbfs", samplesToDb(idleRightRms));
+    report->setProperty("idle_first_2s_left_peak_dbfs", samplesToDb(idleLeftPeak));
+    report->setProperty("idle_first_2s_right_peak_dbfs", samplesToDb(idleRightPeak));
+    report->setProperty("audio_left_dc_offset", dcLeft);
+    report->setProperty("audio_right_dc_offset", dcRight);
+    report->setProperty("non_finite_frames", static_cast<int64_t>(nonFiniteSamples));
+    report->setProperty("frames_with_full_scale_samples", static_cast<int64_t>(clippedSamples));
+    report->setProperty("wav_format", "WAVE_FORMAT_IEEE_FLOAT, 32-bit, stereo, interleaved");
+    report->setProperty("wav_file", wavFile.getFileName());
+    report->setProperty("callback_metrics_file", csvFile.getFileName());
+
+    const auto jsonFile = runDirectory.getChildFile("diagnostic_report.json");
+    if (!jsonFile.replaceWithText(juce::JSON::toString(juce::var(report), true))) {
+        error = "Failed to write diagnostic_report.json.";
+        return false;
+    }
+
+    const juce::String readme =
+        "PIANO-SSM STANDALONE DIAGNOSTIC PACKAGE\n"
+        "=======================================\n\n"
+        "This folder contains the audio produced by the plugin's actual Standalone audio callback.\n"
+        "The WAV is the digital output after the plugin's model resampling and master gain, before\n"
+        "the Windows audio driver / DAC. It does not record the analogue output of the speakers.\n\n"
+        "TEST SEQUENCE (10 seconds total)\n"
+        "0.0 - 2.0 s: idle / no test MIDI (background-noise baseline)\n"
+        "2.0 - 5.7 s: C2, C4 and C6 single-note probes\n"
+        "5.9 - 7.2 s: C3-E3-G3 chord\n"
+        "7.6 - 8.55 s: short C4-E4-G4 notes\n"
+        "8.55 - 10.0 s: release tail / idle\n\n"
+        "FILES\n"
+        "- audio_capture_float32_stereo.wav: 32-bit float stereo WAV at the active host sample rate\n"
+        "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
+        "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n\n"
+        "Please zip this run folder and upload it unchanged. No MIDI device names or absolute model-bank paths are included.\n";
+    const auto readmeFile = runDirectory.getChildFile("README_KO_EN.txt");
+    if (!readmeFile.replaceWithText(readme)) {
+        error = "Failed to write the diagnostic README.";
+        return false;
+    }
+
+    error.clear();
+    return true;
 }
 
 void PianoSSMProcessor::prepareToPlay(double sampleRate, int samplesPerBlockExpected) {
@@ -195,9 +613,18 @@ void PianoSSMProcessor::releaseActiveSlot(int index) noexcept {
 
 void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
+    DiagnosticAudioGuard diagnosticGuard(diagnosticCaptureActive_, diagnosticAudioUsers_);
     const int totalSamples = buffer.getNumSamples();
     const int channels = buffer.getNumChannels();
-    RealtimeMeter meter(realtimeLoadPercent_, realtimeLateCount_, hostSampleRate_, totalSamples);
+    uint64_t diagnosticSynthNs = 0;
+    uint64_t diagnosticResamplerNs = 0;
+    const uint64_t midiCountAtStart = midiEventCount_.load(std::memory_order_relaxed);
+    auto* diagnosticRecords = diagnosticGuard.enabled ? diagnosticRecords_.data() : nullptr;
+    RealtimeMeter meter(realtimeLoadPercent_, realtimeLateCount_, hostSampleRate_,
+                        totalSamples, channels, diagnosticRecords,
+                        diagnosticGuard.enabled ? &diagnosticCallbackRecordCount_ : nullptr,
+                        diagnosticRecords_.size(), diagnosticSynthNs, diagnosticResamplerNs,
+                        midiEventCount_, midiCountAtStart);
 
     if (channels == 0 || totalSamples == 0) {
         midiMessages.clear();
@@ -274,32 +701,30 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         };
 
         const int channelFilter = midiChannelFilter_.load(std::memory_order_relaxed);
-        for (const auto metadata : midiMessages) {
-            const int hostOffset = metadata.samplePosition;
-            if (hostOffset < blockStart || hostOffset >= blockStart + blockSamples) continue;
+        if (!diagnosticGuard.enabled) {
+            for (const auto metadata : midiMessages) {
+                const int hostOffset = metadata.samplePosition;
+                if (hostOffset < blockStart || hostOffset >= blockStart + blockSamples) continue;
 
-            const auto& message = metadata.getMessage();
-            const auto* raw = message.getRawData();
-            const int rawBytes = message.getRawDataSize();
-            if (raw == nullptr || rawBytes <= 0 || (raw[0] & 0x80u) == 0) continue;
+                const auto& message = metadata.getMessage();
+                const auto* raw = message.getRawData();
+                const int rawBytes = message.getRawDataSize();
+                if (raw == nullptr || rawBytes <= 0 || (raw[0] & 0x80u) == 0) continue;
 
-            const uint8_t status = raw[0];
-            // This instrument consumes MIDI 1.0 channel-voice messages. System common,
-            // SysEx and real-time messages are not part of the 88-key model input.
-            if (status >= 0xf0) continue;
-            const int messageChannel = static_cast<int>(status & 0x0fu) + 1;
-            if (channelFilter != 0 && messageChannel != channelFilter) continue;
+                const uint8_t status = raw[0];
+                if (status >= 0xf0) continue;
+                const int messageChannel = static_cast<int>(status & 0x0fu) + 1;
+                if (channelFilter != 0 && messageChannel != channelFilter) continue;
 
-            const uint8_t data1 = rawBytes > 1 ? static_cast<uint8_t>(raw[1] & 0x7fu) : 0;
-            const uint8_t data2 = rawBytes > 2 ? static_cast<uint8_t>(raw[2] & 0x7fu) : 0;
-            const int localOffset = hostOffset - blockStart;
-            addEvent(hostToSource_[static_cast<size_t>(localOffset)], status, data1, data2);
+                const uint8_t data1 = rawBytes > 1 ? static_cast<uint8_t>(raw[1] & 0x7fu) : 0;
+                const uint8_t data2 = rawBytes > 2 ? static_cast<uint8_t>(raw[2] & 0x7fu) : 0;
+                const int localOffset = hostOffset - blockStart;
+                addEvent(hostToSource_[static_cast<size_t>(localOffset)], status, data1, data2);
+            }
         }
 
-        // The virtual keyboard shares the selected MIDI channel (Ch 1 in Omni mode).
-        // Adding these transitions after host events gives deterministic ordering when
-        // a physical controller and the on-screen keyboard touch the same key/sample.
-        if (blockStart == 0) {
+        // The virtual keyboard is disabled during the automated deterministic test.
+        if (!diagnosticGuard.enabled && blockStart == 0) {
             const int sourceOffset = hostToSource_[0];
             const uint8_t virtualChannel = static_cast<uint8_t>(
                 (channelFilter == 0 ? 0 : channelFilter - 1) & 0x0f);
@@ -317,7 +742,36 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             }
         }
 
-        // Merge physical and virtual events by engine-sample offset. The sequence number
+        if (diagnosticGuard.enabled) {
+            static constexpr DiagnosticCue cues[] = {
+                {2000, 0x90, 36, 100}, {2850, 0x80, 36, 0}, // C2
+                {3300, 0x90, 60, 100}, {4150, 0x80, 60, 0}, // C4
+                {4600, 0x90, 84, 100}, {5450, 0x80, 84, 0}, // C6
+                {5900, 0x90, 48, 92}, {5900, 0x90, 52, 92}, {5900, 0x90, 55, 92},
+                {7150, 0x80, 48, 0},  {7150, 0x80, 52, 0},  {7150, 0x80, 55, 0},
+                {7600, 0x90, 60, 92}, {7850, 0x80, 60, 0},
+                {7950, 0x90, 64, 92}, {8200, 0x80, 64, 0},
+                {8300, 0x90, 67, 92}, {8550, 0x80, 67, 0}
+            };
+            const uint64_t hostBlockStart = diagnosticHostFramePosition_ +
+                                            static_cast<uint64_t>(blockStart);
+            const uint64_t hostBlockEnd = hostBlockStart + static_cast<uint64_t>(blockSamples);
+            const uint64_t testRate = static_cast<uint64_t>(
+                diagnosticSampleRate_.load(std::memory_order_relaxed));
+            while (diagnosticCueIndex_ < std::size(cues)) {
+                const auto& cue = cues[diagnosticCueIndex_];
+                const uint64_t cueFrame = testRate * cue.timeMs / 1000u;
+                if (cueFrame >= hostBlockEnd) break;
+                if (cueFrame >= hostBlockStart) {
+                    const int cueOffset = static_cast<int>(cueFrame - hostBlockStart);
+                    addEvent(hostToSource_[static_cast<size_t>(cueOffset)],
+                             cue.status, cue.note, cue.velocity);
+                }
+                ++diagnosticCueIndex_;
+            }
+        }
+
+        // Merge physical, virtual and diagnostic events by engine-sample offset. The sequence number
         // preserves MIDI-buffer order for equal offsets; no allocation or lock is used.
         auto first = queuedMidiEvents_.begin();
         auto last = first + eventCount;
@@ -331,15 +785,33 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
                 {queued.sampleOffset, queued.status, queued.data1, queued.data2};
         }
 
-        slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
+        if (diagnosticGuard.enabled) {
+            const auto synthStart = std::chrono::steady_clock::now();
+            slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
+            diagnosticSynthNs += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - synthStart).count());
+        } else {
+            slot.synth.process(sourceScratch_.data(), sourceSamples, eventScratch_.data(), eventCount);
+        }
         if (ratio == 1.0 && sourceSamples == blockSamples) {
             // Matched rates need no interpolation. Bypassing the resampler preserves the
             // model samples exactly and removes an unnecessary stateful filter from this path.
             std::copy_n(sourceScratch_.data(), blockSamples, output + blockStart);
             slot.resamplePosition = position;
         } else {
-            const int consumed = slot.resampler.process(ratio, sourceScratch_.data(),
-                                                        output + blockStart, blockSamples);
+            int consumed = 0;
+            if (diagnosticGuard.enabled) {
+                const auto resamplerStart = std::chrono::steady_clock::now();
+                consumed = slot.resampler.process(ratio, sourceScratch_.data(),
+                                                  output + blockStart, blockSamples);
+                diagnosticResamplerNs += static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - resamplerStart).count());
+            } else {
+                consumed = slot.resampler.process(ratio, sourceScratch_.data(),
+                                                  output + blockStart, blockSamples);
+            }
             if (consumed != sourceSamples) {
                 // A phase mismatch here can create a discontinuity at the next block.
                 // Count it so it is visible in the diagnostic LCD instead of hiding it.
@@ -373,6 +845,27 @@ void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
     midiMessages.clear();
     releaseActiveSlot(slotIndex);
+
+    if (diagnosticGuard.enabled) {
+        const size_t captured = diagnosticCapturedFrames_.load(std::memory_order_relaxed);
+        const size_t target = diagnosticTargetFrames_.load(std::memory_order_relaxed);
+        const size_t framesToCopy = juce::jmin(static_cast<size_t>(totalSamples),
+                                                target > captured ? target - captured : size_t{0});
+        const auto* left = buffer.getReadPointer(0);
+        const auto* right = channels > 1 ? buffer.getReadPointer(1) : left;
+        float* destination = diagnosticAudio_.data() + captured * 2u;
+        for (size_t i = 0; i < framesToCopy; ++i) {
+            destination[i * 2u] = left[i];
+            destination[i * 2u + 1u] = right[i];
+        }
+        const size_t completedFrames = captured + framesToCopy;
+        diagnosticCapturedFrames_.store(completedFrames, std::memory_order_release);
+        diagnosticHostFramePosition_ += static_cast<uint64_t>(totalSamples);
+        if (completedFrames >= target) {
+            diagnosticStatus_.store(DiagnosticStatus::completed, std::memory_order_release);
+            diagnosticCaptureActive_.store(false, std::memory_order_release);
+        }
+    }
 }
 
 void PianoSSMProcessor::tryLoadDefaultBank() {

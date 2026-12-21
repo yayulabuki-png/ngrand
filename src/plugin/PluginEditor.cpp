@@ -3,6 +3,13 @@
 #include <algorithm>
 #include <cmath>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
 namespace {
 const juce::Colour kBackground{0xff09111a};
 const juce::Colour kPanel{0xff111d29};
@@ -30,6 +37,18 @@ void styleLabel(juce::Label& label, const juce::String& text,
     label.setFont(juce::Font(fontSize, bold ? juce::Font::bold : juce::Font::plain));
     label.setColour(juce::Label::textColourId, colour);
     label.setJustificationType(juce::Justification::centredLeft);
+}
+
+juce::File standaloneExecutableFolder() {
+#if JUCE_WINDOWS
+    std::array<wchar_t, 32768> path{};
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(),
+                                            static_cast<DWORD>(path.size()));
+    if (length > 0 && length < path.size())
+        return juce::File(juce::String(path.data())).getParentDirectory();
+#endif
+    return juce::File::getSpecialLocation(juce::File::currentApplicationFile)
+        .getParentDirectory();
 }
 }
 
@@ -211,6 +230,8 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     setResizable(true, true);
     setResizeLimits(900, 650, 1400, 1000);
     setLookAndFeel(&lookAndFeel_);
+    standaloneMode_ = juce::JUCEApplicationBase::isStandaloneApp();
+    diagnosticRootDirectory_ = getDiagnosticRootDirectory();
 
     styleLabel(titleLabel_, "PIANO-SSM", 25.0f, kText, true);
     styleLabel(subtitleLabel_, "MODEL-BASED INSTRUMENT  /  MIDI WORKSTATION", 10.5f, kMuted, true);
@@ -273,6 +294,12 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
     addAndMakeVisible(browseButton_);
     addAndMakeVisible(applyButton_);
     addAndMakeVisible(midiResetButton_);
+    if (standaloneMode_) {
+        diagnosticsButton_.setComponentID("secondary");
+        diagnosticsButton_.setTooltip("Run a 10-second audio capture and export diagnostic files beside this application.");
+        addAndMakeVisible(diagnosticsButton_);
+        diagnosticsButton_.onClick = [this] { showDiagnosticsMenu(); };
+    }
     addAndMakeVisible(statusPanel_);
     addAndMakeVisible(keyboard_);
 
@@ -298,6 +325,8 @@ PianoSSMEditor::PianoSSMEditor(PianoSSMProcessor& processor)
 }
 
 PianoSSMEditor::~PianoSSMEditor() {
+    if (processor_.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running)
+        processor_.cancelDiagnosticTest();
     setLookAndFeel(nullptr);
 }
 
@@ -358,8 +387,12 @@ void PianoSSMEditor::paint(juce::Graphics& g) {
 void PianoSSMEditor::resized() {
     auto area = getLocalBounds().reduced(22);
     auto header = area.removeFromTop(64);
+    const auto headerBounds = header;
     titleLabel_.setBounds(header.removeFromTop(34).withWidth(300));
     subtitleLabel_.setBounds(header.removeFromTop(18).withHeight(18));
+    if (standaloneMode_)
+        diagnosticsButton_.setBounds(headerBounds.getRight() - 154,
+                                     headerBounds.getY() + 12, 154, 34);
 
     area.removeFromTop(14);
     auto bank = area.removeFromTop(76).reduced(16, 12);
@@ -439,6 +472,116 @@ void PianoSSMEditor::browseForBank() {
         });
 }
 
+juce::File PianoSSMEditor::getDiagnosticRootDirectory() const {
+    return standaloneExecutableFolder().getChildFile("PianoSSM_Diagnostics");
+}
+
+void PianoSSMEditor::showDiagnosticsMenu() {
+    if (!standaloneMode_)
+        return;
+
+    const bool running =
+        processor_.getDiagnosticStatus() == PianoSSMProcessor::DiagnosticStatus::running;
+    juce::PopupMenu menu;
+    menu.addItem(1, "Run full 10-second audio diagnostic", !running && processor_.isModelReady());
+    menu.addItem(2, "Open diagnostic folder");
+    if (running)
+        menu.addItem(3, "Cancel diagnostic test");
+
+    juce::Component::SafePointer<PianoSSMEditor> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&diagnosticsButton_),
+        [safeThis](int result) {
+            if (safeThis == nullptr)
+                return;
+            if (result == 1) {
+                safeThis->startDiagnosticTest();
+            } else if (result == 2) {
+                auto folder = safeThis->getDiagnosticRootDirectory();
+                if (folder.createDirectory().failed()) {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon, "Diagnostics",
+                        "Cannot create the diagnostic folder next to Piano-SSM.exe.\n"
+                        "Move the application to a writable folder and try again.");
+                    return;
+                }
+                folder.revealToUser();
+            } else if (result == 3) {
+                safeThis->processor_.cancelDiagnosticTest();
+                safeThis->diagnosticsButton_.setButtonText("DIAGNOSTICS");
+                safeThis->statusLabel_.setText("DIAGNOSTIC TEST CANCELLED",
+                                               juce::dontSendNotification);
+            }
+        });
+}
+
+void PianoSSMEditor::startDiagnosticTest() {
+    if (!standaloneMode_)
+        return;
+    diagnosticRootDirectory_ = getDiagnosticRootDirectory();
+    if (diagnosticRootDirectory_.createDirectory().failed()) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon, "Diagnostics",
+            "Cannot create PianoSSM_Diagnostics beside Piano-SSM.exe.\n"
+            "Please run the application from a folder where you can write files.");
+        return;
+    }
+
+    juce::String error;
+    if (!processor_.startDiagnosticTest(error)) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon, "Diagnostics", error);
+        return;
+    }
+
+    diagnosticExportHandled_ = false;
+    diagnosticsButton_.setButtonText("TEST 0%");
+    statusLabel_.setText("DIAGNOSTIC RUNNING  /  10 SECONDS - DO NOT CHANGE AUDIO SETTINGS",
+                         juce::dontSendNotification);
+}
+
+void PianoSSMEditor::refreshDiagnosticStatus() {
+    if (!standaloneMode_)
+        return;
+
+    const auto state = processor_.getDiagnosticStatus();
+    if (state == PianoSSMProcessor::DiagnosticStatus::running) {
+        diagnosticsButton_.setButtonText("TEST " +
+            juce::String(processor_.getDiagnosticProgressPercent()) + "%");
+        return;
+    }
+
+    if (state == PianoSSMProcessor::DiagnosticStatus::completed && !diagnosticExportHandled_) {
+        diagnosticExportHandled_ = true;
+        const auto stamp = juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S");
+        lastDiagnosticRunDirectory_ = diagnosticRootDirectory_.getChildFile("Run_" + stamp);
+        juce::String error;
+        if (processor_.saveDiagnosticPackage(lastDiagnosticRunDirectory_, error)) {
+            diagnosticsButton_.setButtonText("DIAGNOSTICS");
+            statusLabel_.setText("DIAGNOSTIC SAVED  /  " +
+                lastDiagnosticRunDirectory_.getFileName() + " - ZIP THIS FOLDER TO SHARE",
+                juce::dontSendNotification);
+            lastDiagnosticRunDirectory_.revealToUser();
+        } else {
+            diagnosticsButton_.setButtonText("DIAGNOSTICS");
+            statusLabel_.setText("DIAGNOSTIC EXPORT FAILED  /  " + error,
+                                 juce::dontSendNotification);
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon, "Diagnostics export failed", error);
+        }
+        return;
+    }
+
+    if (state == PianoSSMProcessor::DiagnosticStatus::cancelled) {
+        diagnosticsButton_.setButtonText("DIAGNOSTICS");
+        return;
+    }
+
+    if (state == PianoSSMProcessor::DiagnosticStatus::failed) {
+        diagnosticsButton_.setButtonText("DIAGNOSTICS");
+        statusLabel_.setText("DIAGNOSTIC TEST FAILED", juce::dontSendNotification);
+    }
+}
+
 void PianoSSMEditor::refreshChoices() {
     const auto path = processor_.getBankPath();
     bankLabel_.setText(path.isNotEmpty() ? juce::File(path).getFileName() : "No model bank loaded",
@@ -469,6 +612,7 @@ void PianoSSMEditor::updateGain() {
 }
 
 void PianoSSMEditor::timerCallback() {
+    refreshDiagnosticStatus();
     refreshTelemetry();
 }
 
