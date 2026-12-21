@@ -620,6 +620,7 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
                             json.existsAsFile() && csv.existsAsFile() && readme.existsAsFile();
 
     bool resetApplied = false;
+    bool internalQpcAvailable = false;
     double idleRmsDbfs = 0.0;
     if (json.existsAsFile()) {
         const auto parsed = juce::JSON::parse(json.loadFileAsString());
@@ -627,15 +628,19 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
             resetApplied = object->getProperty("diagnostic_state_reset_applied") == juce::var(true);
             idleRmsDbfs = static_cast<double>(
                 object->getProperty("idle_first_2s_left_rms_dbfs"));
+            internalQpcAvailable =
+                static_cast<int64_t>(object->getProperty("internal_first_callback_qpc")) > 0 &&
+                static_cast<int64_t>(object->getProperty("internal_qpc_frequency_hz")) > 0;
         }
     }
     const bool idleBaselineIsQuiet = resetApplied && idleRmsDbfs < -80.0;
-    ok = captureCompleted && filesExist && callbacks < 220 && idleBaselineIsQuiet;
+    ok = captureCompleted && filesExist && callbacks < 220 && idleBaselineIsQuiet && internalQpcAvailable;
     std::printf("[%s] Standalone diagnostic capture: %d callbacks, %.2f s, "
-                "WAV=%s, reset=%s, idleRms=%.2f dBFS\n",
+                "WAV=%s, reset=%s, qpc=%s, idleRms=%.2f dBFS\n",
                 ok ? "PASS" : "FAIL", callbacks,
                 static_cast<double>(processor.getDiagnosticCapturedFrames()) / 44100.0,
-                filesExist ? "saved" : "missing", resetApplied ? "yes" : "no", idleRmsDbfs);
+                filesExist ? "saved" : "missing", resetApplied ? "yes" : "no",
+                internalQpcAvailable ? "yes" : "no", idleRmsDbfs);
     report << "{\"test\":\"standalone_diagnostic_capture\","
            << "\"completed\":" << (captureCompleted ? "true" : "false")
            << ",\"callbacks\":" << callbacks
@@ -644,6 +649,7 @@ bool runStandaloneDiagnosticCaptureTest(const juce::File& bankFile,
            << ",\"json_saved\":" << (json.existsAsFile() ? "true" : "false")
            << ",\"csv_saved\":" << (csv.existsAsFile() ? "true" : "false")
            << ",\"reset_applied\":" << (resetApplied ? "true" : "false")
+           << ",\"internal_qpc_available\":" << (internalQpcAvailable ? "true" : "false")
            << ",\"idle_rms_dbfs\":" << idleRmsDbfs
            << ",\"idle_baseline_quiet\":" << (idleBaselineIsQuiet ? "true" : "false")
            << ",\"passed\":" << (ok ? "true" : "false") << "}\n";

@@ -23,7 +23,11 @@ public:
         uint64_t discontinuities = 0;
         uint64_t timestampErrors = 0;
         uint64_t startQpc = 0;
+        uint64_t qpcFrequency = 0;
         uint64_t firstPacketQpc100ns = 0;
+        bool firstDiscontinuityAvailable = false;
+        uint64_t firstDiscontinuityFrame = 0;
+        uint64_t firstDiscontinuityQpc100ns = 0;
         juce::String endpointId;
         juce::String error;
     };
@@ -35,6 +39,9 @@ public:
     WindowsLoopbackCapture& operator=(const WindowsLoopbackCapture&) = delete;
 
     bool start(int maximumDurationSeconds, juce::String& error);
+    // Called on the message thread so the internal WAV does not start before
+    // the WASAPI worker has actually started its render-endpoint stream.
+    bool waitUntilStarted(int timeoutMs) noexcept;
     void stop() noexcept;
     Snapshot getSnapshot() const;
     bool copyCapturedStereo(std::vector<float>& destination, int& sampleRate,
@@ -58,6 +65,10 @@ private:
     std::atomic<uint64_t> discontinuities_{0};
     std::atomic<uint64_t> timestampErrors_{0};
     std::atomic<uint64_t> startQpc_{0};
+    std::atomic<uint64_t> qpcFrequency_{0};
     std::atomic<uint64_t> firstPacketQpc100ns_{0};
+    std::atomic<bool> firstDiscontinuityRecorded_{false};
+    std::atomic<uint64_t> firstDiscontinuityFrame_{0};
+    std::atomic<uint64_t> firstDiscontinuityQpc100ns_{0};
     std::atomic<bool> attempted_{false};
 };

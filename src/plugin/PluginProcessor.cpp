@@ -314,11 +314,18 @@ bool PianoSSMProcessor::startDiagnosticTest(juce::String& error) {
     // The first diagnostic callback resets the complete SSM state and resampler.
     // A MIDI-only reset leaves previous note-release tails in the supposed idle baseline.
     diagnosticStateResetDone_.store(false, std::memory_order_relaxed);
+    diagnosticFirstCallbackQpc_.store(0, std::memory_order_relaxed);
+    diagnosticQpcFrequency_.store(0, std::memory_order_relaxed);
     diagnosticResetPending_.store(true, std::memory_order_release);
 
     if (juce::StandalonePluginHolder::getInstance() != nullptr) {
         juce::String loopbackStartError;
-        loopbackCapture_.start(static_cast<int>(durationSeconds), loopbackStartError);
+        if (loopbackCapture_.start(static_cast<int>(durationSeconds), loopbackStartError)) {
+            // WASAPI initialization runs on its own worker. Wait off the audio thread
+            // until the stream is live so the loopback does not silently miss the
+            // beginning of the internal diagnostic capture.
+            loopbackCapture_.waitUntilStarted(1500);
+        }
     }
 
     diagnosticStatus_.store(DiagnosticStatus::running, std::memory_order_release);
@@ -380,6 +387,22 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
     }
 
     const auto loopbackSnapshot = loopbackCapture_.getSnapshot();
+    const uint64_t internalFirstCallbackQpc =
+        diagnosticFirstCallbackQpc_.load(std::memory_order_relaxed);
+    const uint64_t internalQpcFrequency =
+        diagnosticQpcFrequency_.load(std::memory_order_relaxed);
+    bool loopbackPacketOffsetAvailable = false;
+    double loopbackFirstPacketOffsetMs = 0.0;
+    if (internalFirstCallbackQpc != 0 && internalQpcFrequency != 0 &&
+        loopbackSnapshot.firstPacketQpc100ns != 0) {
+        const double internalTime100ns =
+            static_cast<double>(internalFirstCallbackQpc) * 1.0e7 /
+            static_cast<double>(internalQpcFrequency);
+        loopbackFirstPacketOffsetMs =
+            (static_cast<double>(loopbackSnapshot.firstPacketQpc100ns) -
+             internalTime100ns) / 1.0e4;
+        loopbackPacketOffsetAvailable = std::isfinite(loopbackFirstPacketOffsetMs);
+    }
     std::vector<float> loopbackSamples;
     int loopbackSampleRate = 0;
     juce::String loopbackCopyError;
@@ -619,10 +642,30 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
                         static_cast<int64_t>(loopbackSnapshot.discontinuities));
     report->setProperty("wasapi_loopback_timestamp_errors",
                         static_cast<int64_t>(loopbackSnapshot.timestampErrors));
+    report->setProperty("internal_first_callback_qpc",
+                        static_cast<int64_t>(internalFirstCallbackQpc));
+    report->setProperty("internal_qpc_frequency_hz",
+                        static_cast<int64_t>(internalQpcFrequency));
     report->setProperty("wasapi_loopback_start_qpc",
                         static_cast<int64_t>(loopbackSnapshot.startQpc));
+    report->setProperty("wasapi_loopback_qpc_frequency_hz",
+                        static_cast<int64_t>(loopbackSnapshot.qpcFrequency));
     report->setProperty("wasapi_loopback_first_packet_qpc_100ns",
                         static_cast<int64_t>(loopbackSnapshot.firstPacketQpc100ns));
+    report->setProperty("wasapi_first_packet_offset_available",
+                        loopbackPacketOffsetAvailable);
+    report->setProperty("wasapi_first_packet_offset_from_internal_ms",
+                        loopbackPacketOffsetAvailable ? loopbackFirstPacketOffsetMs : 0.0);
+    report->setProperty("wasapi_first_discontinuity_available",
+                        loopbackSnapshot.firstDiscontinuityAvailable);
+    report->setProperty("wasapi_first_discontinuity_frame",
+                        static_cast<int64_t>(loopbackSnapshot.firstDiscontinuityFrame));
+    report->setProperty("wasapi_first_discontinuity_qpc_100ns",
+                        static_cast<int64_t>(loopbackSnapshot.firstDiscontinuityQpc100ns));
+    report->setProperty("wasapi_first_discontinuity_time_seconds",
+        loopbackSnapshot.sampleRate > 0 && loopbackSnapshot.firstDiscontinuityAvailable
+            ? static_cast<double>(loopbackSnapshot.firstDiscontinuityFrame) /
+              static_cast<double>(loopbackSnapshot.sampleRate) : 0.0);
     report->setProperty("wasapi_loopback_error",
                         loopbackCopyError.isNotEmpty() ? loopbackCopyError : loopbackSnapshot.error);
     report->setProperty("wasapi_loopback_wav_file",
@@ -652,8 +695,11 @@ bool PianoSSMProcessor::saveDiagnosticPackage(const juce::File& runDirectory, ju
         "- diagnostic_report.json: operating system, CPU, model, gain, timing and audio statistics\n"
         "- callback_metrics.csv: one row per real audio callback, including block time and DSP stage time\n"
         "- audio_device_setup.xml: JUCE Standalone audio backend/device setup snapshot, when available\n"
-        "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n\n"
+        "- audio_wasapi_loopback_float32_stereo.wav: Windows shared render-endpoint loopback, when supported\n"
+        "- diagnostic_report.json records the first internal callback QPC, WASAPI first-packet QPC offset, and the first WASAPI discontinuity's frame position/time.\n\n"
         "WASAPI LOOPBACK NOTES\n"
+        "The capture waits briefly for WASAPI to start before enabling the internal WAV capture.\n"
+        "The reported first-packet offset is an approximate clock-domain alignment aid, not an analogue round-trip latency measurement.\n"
         "The loopback WAV is the Windows shared-mode digital render mix before the DAC. It may include audio\n"
         "from other applications. Exclusive-mode-only devices or unavailable render endpoints may not\n"
         "support this capture; diagnostic_report.json records the reason. This is not an analogue recording\n"
@@ -725,6 +771,22 @@ void PianoSSMProcessor::releaseActiveSlot(int index) noexcept {
 void PianoSSMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
     DiagnosticAudioGuard diagnosticGuard(diagnosticCaptureActive_, diagnosticAudioUsers_);
+#if JUCE_WINDOWS
+    if (diagnosticGuard.enabled &&
+        diagnosticFirstCallbackQpc_.load(std::memory_order_relaxed) == 0) {
+        LARGE_INTEGER counter{};
+        LARGE_INTEGER frequency{};
+        if (QueryPerformanceCounter(&counter) != 0 &&
+            QueryPerformanceFrequency(&frequency) != 0) {
+            uint64_t expected = 0;
+            diagnosticFirstCallbackQpc_.compare_exchange_strong(
+                expected, static_cast<uint64_t>(counter.QuadPart),
+                std::memory_order_relaxed);
+            diagnosticQpcFrequency_.store(
+                static_cast<uint64_t>(frequency.QuadPart), std::memory_order_relaxed);
+        }
+    }
+#endif
     const int totalSamples = buffer.getNumSamples();
     const int channels = buffer.getNumChannels();
     uint64_t diagnosticSynthNs = 0;

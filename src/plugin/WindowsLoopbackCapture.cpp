@@ -122,7 +122,11 @@ bool WindowsLoopbackCapture::start(int maximumDurationSeconds, juce::String& err
     discontinuities_.store(0, std::memory_order_relaxed);
     timestampErrors_.store(0, std::memory_order_relaxed);
     startQpc_.store(0, std::memory_order_relaxed);
+    qpcFrequency_.store(0, std::memory_order_relaxed);
     firstPacketQpc100ns_.store(0, std::memory_order_relaxed);
+    firstDiscontinuityRecorded_.store(false, std::memory_order_relaxed);
+    firstDiscontinuityFrame_.store(0, std::memory_order_relaxed);
+    firstDiscontinuityQpc100ns_.store(0, std::memory_order_relaxed);
     attempted_.store(true, std::memory_order_release);
 
 #if JUCE_WINDOWS
@@ -143,6 +147,17 @@ bool WindowsLoopbackCapture::start(int maximumDurationSeconds, juce::String& err
     finished_.store(true, std::memory_order_release);
     return false;
 #endif
+}
+
+bool WindowsLoopbackCapture::waitUntilStarted(int timeoutMs) noexcept {
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(std::max(0, timeoutMs));
+    while (!started_.load(std::memory_order_acquire) &&
+           !finished_.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return started_.load(std::memory_order_acquire);
 }
 
 void WindowsLoopbackCapture::stop() noexcept {
@@ -170,7 +185,14 @@ WindowsLoopbackCapture::Snapshot WindowsLoopbackCapture::getSnapshot() const {
     result.discontinuities = discontinuities_.load(std::memory_order_relaxed);
     result.timestampErrors = timestampErrors_.load(std::memory_order_relaxed);
     result.startQpc = startQpc_.load(std::memory_order_relaxed);
+    result.qpcFrequency = qpcFrequency_.load(std::memory_order_relaxed);
     result.firstPacketQpc100ns = firstPacketQpc100ns_.load(std::memory_order_relaxed);
+    result.firstDiscontinuityAvailable =
+        firstDiscontinuityRecorded_.load(std::memory_order_acquire);
+    result.firstDiscontinuityFrame =
+        firstDiscontinuityFrame_.load(std::memory_order_relaxed);
+    result.firstDiscontinuityQpc100ns =
+        firstDiscontinuityQpc100ns_.load(std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         result.endpointId = endpointId_;
@@ -321,8 +343,12 @@ void WindowsLoopbackCapture::run(int maximumDurationSeconds) noexcept {
     }
 
     LARGE_INTEGER qpc{};
+    LARGE_INTEGER qpcFrequency{};
     QueryPerformanceCounter(&qpc);
+    QueryPerformanceFrequency(&qpcFrequency);
     startQpc_.store(static_cast<uint64_t>(qpc.QuadPart), std::memory_order_relaxed);
+    qpcFrequency_.store(static_cast<uint64_t>(qpcFrequency.QuadPart),
+                        std::memory_order_relaxed);
     started_.store(true, std::memory_order_release);
 
     const uint64_t frameLimit = static_cast<uint64_t>(rate) *
@@ -356,8 +382,18 @@ void WindowsLoopbackCapture::run(int maximumDurationSeconds) noexcept {
                 break;
             }
 
-            if ((bufferFlags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0)
+            if ((bufferFlags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) {
                 discontinuities_.fetch_add(1, std::memory_order_relaxed);
+                bool expectedNoDiscontinuity = false;
+                if (firstDiscontinuityRecorded_.compare_exchange_strong(
+                        expectedNoDiscontinuity, true, std::memory_order_acq_rel)) {
+                    firstDiscontinuityFrame_.store(
+                        capturedFrames_.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
+                    firstDiscontinuityQpc100ns_.store(qpcPosition,
+                                                      std::memory_order_relaxed);
+                }
+            }
             if ((bufferFlags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0)
                 timestampErrors_.fetch_add(1, std::memory_order_relaxed);
             uint64_t expected = 0;

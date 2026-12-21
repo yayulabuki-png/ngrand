@@ -161,6 +161,8 @@ private:
     std::atomic<int> diagnosticSampleRate_{44100};
     std::atomic<bool> diagnosticResetPending_{false};
     std::atomic<bool> diagnosticStateResetDone_{false};
+    std::atomic<uint64_t> diagnosticFirstCallbackQpc_{0};
+    std::atomic<uint64_t> diagnosticQpcFrequency_{0};
     WindowsLoopbackCapture loopbackCapture_;
     uint64_t diagnosticHostFramePosition_ = 0; // audio thread only while capture is active
     size_t diagnosticCueIndex_ = 0;            // audio thread only while capture is active
