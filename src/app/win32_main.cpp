@@ -55,6 +55,7 @@ struct AudioHost {
     std::atomic<bool> running{false};
     std::atomic<bool> audioError{false};
     std::atomic<int> requestedHead{3};
+    std::atomic<float> masterVolume{0.85f};
     std::array<AudioBuffer, kAudioBuffers> buffers{};
     std::array<uint32_t, kMidiQueueSize> midiQueue{};
     std::atomic<uint32_t> queueWrite{0};
@@ -68,6 +69,7 @@ struct AudioHost {
 AudioHost g_audio;
 std::array<bool, kKeyCount> g_pressedKeys{};
 int g_mouseKey = -1;
+bool g_draggingVolume = false;
 HFONT g_fontSmall = nullptr;
 HFONT g_fontMedium = nullptr;
 HFONT g_fontLarge = nullptr;
@@ -134,7 +136,8 @@ bool RenderAndSubmit(AudioHost& host, AudioBuffer& buffer) {
     host.synth->process(buffer.samples.data(), kBlockSamples, events, eventCount);
 
     for (int i = 0; i < kBlockSamples; ++i) {
-        const float sample = std::clamp(buffer.samples[static_cast<size_t>(i)], -1.0f, 1.0f);
+        const float gain = host.masterVolume.load(std::memory_order_relaxed);
+        const float sample = std::clamp(buffer.samples[static_cast<size_t>(i)] * gain, -1.0f, 1.0f);
         const int16_t pcm = static_cast<int16_t>(sample * 32767.0f);
         buffer.pcm[static_cast<size_t>(i) * 2] = pcm;
         buffer.pcm[static_cast<size_t>(i) * 2 + 1] = pcm;
@@ -499,14 +502,16 @@ void DrawWorkstation(HDC dc, int clientWidth, int clientHeight) {
 
     Label(dc, 45, 23, 155, 26, L"NGRAND", C(235, 239, 242), g_fontLogo);
     Label(dc, 203, 25, 245, 23, L"PERFORMANCE WORKSTATION", C(131, 139, 146), g_fontSmall);
-    Label(dc, 1240, 26, 145, 20, L"MASTER  0 dB", C(177, 185, 191), g_fontSmall, DT_RIGHT | DT_VCENTER);
+    const float master = std::max(0.001f, g_audio.masterVolume.load(std::memory_order_relaxed));
+    const int masterDb = static_cast<int>(std::round(20.0f * std::log10(master)));
+    Label(dc, 1240, 26, 145, 20, L"MASTER  " + std::to_wstring(masterDb) + L" dB", C(177, 185, 191), g_fontSmall, DT_RIGHT | DT_VCENTER);
 
     Wheel(dc, 65, L"PITCH", 178);
     Wheel(dc, 105, L"MOD", 143);
     Button(dc, MakeRect(54, 282, 116, 308), L"RESET", false, false);
     Button(dc, MakeRect(122, 282, 184, 308), L"ASSIGN", false, false);
 
-    Knob(dc, 270, 150, 21, L"VOLUME", false, 0.68);
+    Knob(dc, 270, 150, 21, L"VOLUME", false, g_audio.masterVolume.load(std::memory_order_relaxed));
     Knob(dc, 334, 150, 21, L"BRIGHT", false, 0.42);
     Knob(dc, 405, 150, 21, L"ATTACK", false, 0.30);
     Knob(dc, 476, 150, 21, L"RELEASE", false, 0.54);
@@ -608,6 +613,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         const int x = static_cast<int>(LOWORD(lParam)) * kCanvasW / std::max(1L, client.right);
         const int y = static_cast<int>(HIWORD(lParam)) * kCanvasH / std::max(1L, client.bottom);
 
+        const int dx = x - 270;
+        const int dy = y - 150;
+        if (dx * dx + dy * dy <= 21 * 21) {
+            g_draggingVolume = true;
+            const float value = std::clamp((185.0f - static_cast<float>(y)) / 70.0f, 0.0f, 1.0f);
+            g_audio.masterVolume.store(value, std::memory_order_release);
+            SetCapture(window);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
+
         const int note = HitKeyboard(x, y);
         if (note >= 0) {
             ReleaseMouseKey();
@@ -650,13 +666,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
+    case WM_MOUSEMOVE:
+        if (g_draggingVolume) {
+            RECT client{};
+            GetClientRect(window, &client);
+            const int y = static_cast<int>(HIWORD(lParam)) * kCanvasH / std::max(1L, client.bottom);
+            const float value = std::clamp((185.0f - static_cast<float>(y)) / 70.0f, 0.0f, 1.0f);
+            g_audio.masterVolume.store(value, std::memory_order_release);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
+        break;
+
     case WM_LBUTTONUP:
+        g_draggingVolume = false;
         ReleaseMouseKey();
         ReleaseCapture();
         InvalidateRect(window, nullptr, FALSE);
         return 0;
 
     case WM_CAPTURECHANGED:
+        g_draggingVolume = false;
         ReleaseMouseKey();
         return 0;
 
