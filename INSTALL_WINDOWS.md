@@ -55,8 +55,8 @@ The script:
 
 1. Verifies that a usable MSVC environment is present (or launches one via vcvars64.bat).
 2. Configures the project with CMake (Visual Studio 17 2022, x64).
-3. Builds the Release configuration in parallel.
-4. Prints the location of the resulting pssm_tests.exe and pssm_core.lib.
+3. Builds the Release configuration in parallel, including `ngrand_standalone` on Windows.
+4. Prints the location of the resulting test executable, workstation application and static library.
 
 Debug build:
 
@@ -64,7 +64,17 @@ Debug build:
 BUILD.bat debug
 ```
 
-## 5. Running the tests
+## 5. Running the standalone workstation
+
+After building, launch:
+
+```cmd
+build\Release\ngrand_standalone.exe
+```
+
+The app automatically checks `models\` and `build\models\` for a `.ssmw` file. If none is found, click **LOAD MODEL** and select one. Click the on-screen piano keys to play; use **SUSTAIN**, **SOFT**, **MIDI RESET**, and **HEAD +/-** for the available engine controls. Windows audio output is provided through WaveOut.
+
+## 6. Running the tests
 
 ```cmd
 RUN.bat
@@ -76,7 +86,7 @@ or manually:
 build\Release\pssm_tests.exe --models build\models
 ```
 
-## 6. Cleaning
+## 7. Cleaning
 
 ```cmd
 CLEAN.bat
@@ -84,7 +94,7 @@ CLEAN.bat
 
 Removes the build directory only; source files and converted models are left untouched.
 
-## 7. Common problems
+## 8. Common problems
 
 | Symptom                                      | Remedy                                                                 |
 |----------------------------------------------|------------------------------------------------------------------------|
@@ -94,7 +104,7 @@ Removes the build directory only; source files and converted models are left unt
 | Tests report "no .ssmw files"                | Run the model conversion step shown in section 3                       |
 | Timing test fails with high max latency      | Normal on a busy desktop / VM; the average load is still well under 50 % |
 
-## 8. Using the library in another project
+## 9. Using the library in another project
 
 After a successful build the static library lives at:
 
