@@ -46,7 +46,9 @@ cmake --build build --parallel
 
 ## Quick start (Windows)
 
-See `INSTALL_WINDOWS.md` and the supplied `BUILD.bat`.
+See `INSTALL_WINDOWS.md` and the supplied `BUILD.bat`. On Windows, CMake enables the native `ngrand_standalone` workstation UI by default (set `-DPSSM_BUILD_STANDALONE=OFF` to build only the engine). The UI follows a dark hardware-workstation layout with an 88-key virtual keyboard, model/head display, MIDI pedals and Windows audio output.
+
+The standalone application looks for `.ssmw` files in `models/` and `build/models/` at startup. Use **LOAD MODEL** to select a file manually. The app uses the Scalar kernel or AVX2+FMA3 according to runtime CPU support.
 
 Or use GitHub Actions (see `.github/workflows/build.yml`).
 
@@ -54,6 +56,7 @@ Or use GitHub Actions (see `.github/workflows/build.yml`).
 
 ```
 src/core/          Core engine sources (headers are public API)
+src/app/           Native Windows standalone workstation UI
 tests/             Self-contained test suite (no external deps)
 tools/             Model conversion & verification scripts
 .github/workflows/ CI (Windows + MSVC + model conversion + golden tests)
