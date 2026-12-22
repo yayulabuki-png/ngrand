@@ -548,9 +548,12 @@ void DrawWorkstation(HDC dc, int clientWidth, int clientHeight) {
     Button(dc, kSoftButton, g_audio.soft ? L"SOFT ON" : L"SOFT", g_audio.soft);
     Button(dc, kResetButton, L"MIDI RESET");
 
-    Label(dc, 1370, 76, 28, 220, L"N\\nG\\nR\\nA\\nN\\nD", C(0, 137, 239), g_fontLogo,
-          DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-    DrawKeyboard(dc);
+    Label(dc, 1370, 76, 28, 32, L"N", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
+    Label(dc, 1370, 110, 28, 32, L"G", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
+    Label(dc, 1370, 144, 28, 32, L"R", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
+    Label(dc, 1370, 178, 28, 32, L"A", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
+    Label(dc, 1370, 212, 28, 32, L"N", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
+    Label(dc, 1370, 246, 28, 32, L"D", C(0, 137, 239), g_fontMedium, DT_CENTER | DT_VCENTER);
 
     Panel(dc, MakeRect(18, 332, 1422, 506), C(15, 17, 19), C(8, 9, 10), 5);
     DrawKeyboard(dc);
