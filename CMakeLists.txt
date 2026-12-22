@@ -53,3 +53,15 @@ install(TARGETS pssm_core
 install(DIRECTORY src/core/
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pssm
   FILES_MATCHING PATTERN "*.h")
+
+
+# ---- optional Windows standalone workstation UI ------------------------------------------------
+option(PSSM_BUILD_STANDALONE "Build the native Windows workstation application" \${WIN32})
+if(WIN32 AND PSSM_BUILD_STANDALONE)
+  add_executable(ngrand_standalone WIN32 src/app/win32_main.cpp)
+  target_link_libraries(ngrand_standalone PRIVATE pssm_core winmm comdlg32)
+  target_compile_definitions(ngrand_standalone PRIVATE UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(ngrand_standalone PRIVATE /W4 /permissive-)
+  endif()
+endif()
