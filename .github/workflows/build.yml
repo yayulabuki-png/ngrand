@@ -114,6 +114,26 @@ jobs:
         run: |
           build\Release\pssm_tests.exe --models build/models --golden build/golden --report build/test_results.json
 
+      - name: Verify standalone workstation executable
+        shell: pwsh
+        run: |
+          if (!(Test-Path "build/Release/ngrand_standalone.exe")) {
+            throw "ngrand_standalone.exe was not produced"
+          }
+          Get-Item "build/Release/ngrand_standalone.exe" | Select-Object Name, Length, LastWriteTime | Format-List
+
+      - name: Upload standalone workstation bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngrand-standalone-windows-x64
+          path: |
+            build/Release/ngrand_standalone.exe
+            build/models/*.ssmw
+            NOTICE.md
+            INSTALL_WINDOWS.md
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
