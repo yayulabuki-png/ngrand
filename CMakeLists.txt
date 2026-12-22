@@ -56,7 +56,7 @@ install(DIRECTORY src/core/
 
 
 # ---- optional Windows standalone workstation UI ------------------------------------------------
-option(PSSM_BUILD_STANDALONE "Build the native Windows workstation application" \${WIN32})
+option(PSSM_BUILD_STANDALONE "Build the native Windows workstation application" ${WIN32})
 if(WIN32 AND PSSM_BUILD_STANDALONE)
   add_executable(ngrand_standalone WIN32 src/app/win32_main.cpp)
   target_link_libraries(ngrand_standalone PRIVATE pssm_core winmm comdlg32)
