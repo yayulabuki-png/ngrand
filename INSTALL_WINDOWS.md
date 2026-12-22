@@ -69,10 +69,10 @@ BUILD.bat debug
 After building, launch:
 
 ```cmd
-build\\Release\\ngrand_standalone.exe
+build\Release\ngrand_standalone.exe
 ```
 
-The app automatically checks `models\\` and `build\\models\\` for a `.ssmw` file. If none is found, click **LOAD MODEL** and select one. Click the on-screen piano keys to play; use **SUSTAIN**, **SOFT**, **MIDI RESET**, and **HEAD +/-** for the available engine controls. Windows audio output is provided through WaveOut.
+The app automatically checks `models\` and `build\models\` for a `.ssmw` file. If none is found, click **LOAD MODEL** and select one. Click the on-screen piano keys to play; use **SUSTAIN**, **SOFT**, **MIDI RESET**, and **HEAD +/-** for the available engine controls. Windows audio output is provided through WaveOut.
 
 ## 6. Running the tests
 
