@@ -77,6 +77,9 @@ if exist "build\%CONFIG%\pssm_tests.exe" (
 if exist "build\%CONFIG%\pssm_core.lib" (
     echo   Static library  : build\%CONFIG%\pssm_core.lib
 )
+if exist "build\%CONFIG%\ngrand_standalone.exe" (
+    echo   Workstation app : build\%CONFIG%\ngrand_standalone.exe
+)
 echo.
 echo  Next steps:
 echo    - Convert models (if not done): see INSTALL_WINDOWS.md
