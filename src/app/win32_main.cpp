@@ -88,8 +88,9 @@ std::wstring Utf8ToWide(const std::string& value) {
     if (value.empty()) return {};
     const int count = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
     if (count <= 1) return std::wstring(value.begin(), value.end());
-    std::wstring result(static_cast<size_t>(count - 1), L'\0');
+    std::wstring result(static_cast<size_t>(count), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, result.data(), count);
+    result.pop_back();
     return result;
 }
 
