@@ -239,8 +239,6 @@ bool StartAudio(AudioHost& host) {
 }
 
 bool LoadModelFile(const std::filesystem::path& path) {
-    StopAudio(g_audio);
-
     auto model = std::make_unique<pssm::Model>();
     std::string error;
     if (!pssm::Model::load(PathToUtf8(path), *model, error)) {
@@ -256,6 +254,7 @@ bool LoadModelFile(const std::filesystem::path& path) {
         return false;
     }
 
+    StopAudio(g_audio);
     g_audio.model = std::move(model);
     g_audio.synth = std::move(synth);
     const int initialHead = std::min(3, g_audio.model->nHeads - 1);
@@ -396,9 +395,10 @@ void DrawScreen(HDC dc) {
     Label(dc, 580, 128, 300, 22, L"MODEL  " + model, C(244, 245, 237), g_fontMedium);
     const int maxHeads = g_audio.model ? g_audio.model->nHeads : 0;
     const int head = g_audio.requestedHead.load(std::memory_order_relaxed);
-    Label(dc, 580, 154, 300, 20,
-          L"OUTPUT HEAD  " + std::to_wstring(head + 1) + L" / " + std::to_wstring(maxHeads),
-          C(100, 208, 255), g_fontMedium);
+    const std::wstring headLabel = maxHeads > 0
+        ? L"OUTPUT HEAD  " + std::to_wstring(head + 1) + L" / " + std::to_wstring(maxHeads)
+        : L"OUTPUT HEAD  --";
+    Label(dc, 580, 154, 300, 20, headLabel, C(100, 208, 255), g_fontMedium);
 
     const int active = static_cast<int>(std::count(g_pressedKeys.begin(), g_pressedKeys.end(), true));
     Label(dc, 580, 179, 300, 19,
